@@ -17,8 +17,8 @@ segments, info = model.transcribe(
 )
 
 segments = list(segments)
-duration = 0
-if segments:
+duration = getattr(info, "duration", 0)
+if not duration and segments:
     duration = segments[-1].end
 
 import json
@@ -26,9 +26,15 @@ text = ""
 
 for segment in segments:
     text += segment.text
+
+clean_text = text.strip()
+words_count = len(clean_text.split()) if clean_text else 0
+
 result = {
     "language": info.language,
-    "transcript": text.strip()
+    "transcript": clean_text,
+    "duration": round(float(duration or 0), 2),
+    "words": words_count
 }
 
 print(json.dumps(result))

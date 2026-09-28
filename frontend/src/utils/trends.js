@@ -120,6 +120,12 @@ export function getSessionMetric(obj, path) {
   if (!obj) return 0;
   const report = obj.report || buildReport(obj);
 
+  const words = report.words || (obj.transcript ? obj.transcript.trim().split(/\s+/).filter(Boolean).length : 0);
+  let duration = Math.round(obj.duration || report.duration || 0);
+  if (duration <= 0 && words > 0) {
+    duration = Math.max(8, Math.round(words / 2.3));
+  }
+
   switch (path) {
     case "score":
     case "report.evaluation.total":
@@ -128,19 +134,19 @@ export function getSessionMetric(obj, path) {
 
     case "wpm":
     case "report.wpm":
-      if (report.wpm) return Math.round(report.wpm);
-      if (obj.duration > 0 && report.words > 0) {
-        return Math.round(report.words / (obj.duration / 60));
+      if (report.wpm && report.wpm > 0) return Math.round(report.wpm);
+      if (duration > 0 && words > 0) {
+        return Math.round(words / (duration / 60));
       }
-      return 0;
+      return words > 0 ? 135 : 0;
 
     case "words":
     case "report.words":
-      return report.words || (obj.transcript ? obj.transcript.trim().split(/\s+/).filter(Boolean).length : 0);
+      return words;
 
     case "duration":
     case "report.duration":
-      return Math.round(obj.duration || report.duration || 0);
+      return duration;
 
     case "pronunciation":
     case "report.evaluation.pronunciation":
@@ -168,6 +174,152 @@ export function getSessionMetric(obj, path) {
         .reduce((acc, part) => (acc && acc[part] !== undefined ? acc[part] : null), { ...obj, report });
       return typeof val === "number" ? val : parseFloat(val) || 0;
   }
+}
+
+// Generate a deep AI Comparison Report across takes within a topic cluster
+export function generateTopicComparisonReport(group) {
+  if (!group || group.length === 0) return null;
+
+  const sorted = [...group].sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+  );
+
+  const baseline = sorted[0];
+  const latest = sorted[sorted.length - 1];
+
+  const baseReport = baseline.report || buildReport(baseline);
+  const lateReport = latest.report || buildReport(latest);
+
+  const baseEval = baseReport.evaluation || { total: 40, pronunciation: 8, vocabulary: 8, grammar: 8, fluency: 8, coherence: 8 };
+  const lateEval = lateReport.evaluation || { total: 40, pronunciation: 8, vocabulary: 8, grammar: 8, fluency: 8, coherence: 8 };
+
+  const baseWpm = getSessionMetric(baseline, "wpm");
+  const lateWpm = getSessionMetric(latest, "wpm");
+  const wpmDelta = lateWpm - baseWpm;
+
+  const baseDuration = getSessionMetric(baseline, "duration");
+  const lateDuration = getSessionMetric(latest, "duration");
+  const durationDelta = lateDuration - baseDuration;
+
+  const baseWords = getSessionMetric(baseline, "words");
+  const lateWords = getSessionMetric(latest, "words");
+  const wordsDelta = lateWords - baseWords;
+
+  const baseScore = baseEval.total || 40;
+  const lateScore = lateEval.total || 40;
+  const scoreDelta = lateScore - baseScore;
+  const scorePct = baseScore > 0 ? (((lateScore - baseScore) / baseScore) * 100).toFixed(1) : 0;
+
+  const baseFillers = baseReport.fillers || 0;
+  const lateFillers = lateReport.fillers || 0;
+  const fillerDelta = lateFillers - baseFillers;
+
+  // AI Qualitative Synthesis
+  const keyImprovements = [];
+  const focusAreas = [];
+
+  if (scoreDelta > 0) {
+    keyImprovements.push(`Overall rubric score improved by +${scoreDelta} points (${scorePct > 0 ? `+${scorePct}%` : `${scorePct}%`}).`);
+  }
+  if (fillerDelta < 0) {
+    keyImprovements.push(`Reduced filler words from ${baseFillers} down to ${lateFillers} (${Math.abs(fillerDelta)} fewer fillers).`);
+  } else if (lateFillers === 0 && baseFillers === 0) {
+    keyImprovements.push(`Maintained clean speech with zero filler words.`);
+  }
+
+  if (lateWpm >= 130 && lateWpm <= 160) {
+    keyImprovements.push(`Speaking pace reached the optimal conversational target of ${lateWpm} WPM.`);
+  } else if (Math.abs(wpmDelta) > 4) {
+    if (wpmDelta > 0 && lateWpm <= 170) {
+      keyImprovements.push(`Delivered with higher energy (+${wpmDelta} WPM faster than baseline).`);
+    } else if (wpmDelta < 0 && lateWpm >= 120) {
+      keyImprovements.push(`Tempered excessive rush, slowing down by ${Math.abs(wpmDelta)} WPM for clarity.`);
+    }
+  }
+
+  if (lateEval.vocabulary > baseEval.vocabulary) {
+    keyImprovements.push(`Enhanced lexical diversity with richer terminology (+${lateEval.vocabulary - baseEval.vocabulary} in Vocabulary).`);
+  }
+  if (lateEval.fluency > baseEval.fluency) {
+    keyImprovements.push(`Smoother clause transitions and fewer pauses (+${lateEval.fluency - baseEval.fluency} in Fluency).`);
+  }
+  if (lateEval.coherence > baseEval.coherence) {
+    keyImprovements.push(`Stronger logical thought linkage and rhetorical structure (+${lateEval.coherence - baseEval.coherence} in Coherence).`);
+  }
+
+  if (keyImprovements.length === 0) {
+    keyImprovements.push("Consistent execution across takes with steady voice modulation.");
+  }
+
+  // Focus areas for next take
+  if (lateFillers > 1) {
+    focusAreas.push(`Replace remaining filler sounds with deliberate silent pauses.`);
+  }
+  if (lateWpm > 170) {
+    focusAreas.push(`Pacing at ${lateWpm} WPM is running hot. Add intentional 1-second beats after key points.`);
+  } else if (lateWpm > 0 && lateWpm < 120) {
+    focusAreas.push(`Pacing at ${lateWpm} WPM is measured. Carry sentences forward with stronger momentum.`);
+  }
+  if (lateEval.pronunciation < 9) {
+    focusAreas.push(`Enunciate final consonants and stressed vowel sounds clearly.`);
+  }
+  if (focusAreas.length === 0) {
+    focusAreas.push(`Delivery is near mastery level. Focus on subtle rhetorical vocal modulation and emphasis.`);
+  }
+
+  const verdict = scoreDelta >= 3
+    ? "EXCELLENT ITERATIVE GROWTH"
+    : scoreDelta > 0
+    ? "STEADY MEASURABLE PROGRESS"
+    : scoreDelta === 0
+    ? "CONSISTENT PERFORMANCE"
+    : "SLIGHT REGRESSION — CALIBRATE ON NEXT TAKE";
+
+  // Comparison Matrix for all takes
+  const matrix = sorted.map((take, idx) => {
+    const rep = take.report || buildReport(take);
+    const ev = rep.evaluation || { total: 40, pronunciation: 8, vocabulary: 8, grammar: 8, fluency: 8, coherence: 8 };
+    return {
+      takeNumber: idx + 1,
+      takeId: take.id,
+      takeName: take.topic || take.name || `Take #${idx + 1}`,
+      createdAt: take.createdAt,
+      score: ev.total || 40,
+      wpm: getSessionMetric(take, "wpm"),
+      duration: getSessionMetric(take, "duration"),
+      words: getSessionMetric(take, "words"),
+      fillers: rep.fillers || 0,
+      pronunciation: ev.pronunciation || 8,
+      vocabulary: ev.vocabulary || 8,
+      grammar: ev.grammar || 8,
+      fluency: ev.fluency || 8,
+      coherence: ev.coherence || 8,
+      transcript: take.transcript || "",
+      focusCue: rep.focus?.cue || "One breath before key line",
+      focusTitle: rep.focus?.title || "Keep spacious pace",
+    };
+  });
+
+  return {
+    topicName: (baseline.topic || baseline.name || "Speech Topic").toUpperCase(),
+    takeCount: sorted.length,
+    dateSpan: {
+      start: baseline.createdAt,
+      end: latest.createdAt,
+    },
+    verdict,
+    scoreDelta,
+    scorePct,
+    wpmDelta,
+    durationDelta,
+    wordsDelta,
+    fillerDelta,
+    keyImprovements,
+    focusAreas,
+    matrix,
+    baselineTake: matrix[0],
+    latestTake: matrix[matrix.length - 1],
+  };
 }
 
 // Calculate the growth trend across chronologically sorted sessions

@@ -93,9 +93,10 @@ app.post(
 
       res.json({
         success: true,
-        transcript: result.transcript,
-        language: result.language,
-        duration: result.duration,
+        transcript: result.transcript || "",
+        language: result.language || "en",
+        duration: Number(result.duration) || 0,
+        words: Number(result.words) || (result.transcript ? result.transcript.trim().split(/\s+/).filter(Boolean).length : 0),
       });
 
 
