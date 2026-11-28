@@ -42,6 +42,16 @@ import { buildReport } from "./utils/report";
 import { deleteAudioBlob, getAudioBlob, saveAudioBlob } from "./utils/audioStore";
 import AudioPlayer from "./components/AudioPlayer";
 import { groupSimilarTakes, calculateTrend, generateTopicComparisonReport } from "./utils/trends";
+import { isSupabaseConfigured } from "./utils/supabaseClient";
+import {
+  extractSpeechFeatures,
+  trainTeacherModel,
+  predictWithTeacherModel,
+  getEffectiveEvaluation,
+  generateClassTopicRemark,
+  generateStudentProgressRemark,
+  PILLARS,
+} from "./utils/teacherCalibrator";
 import {
   clearActiveUser,
   createRoom,
@@ -52,11 +62,20 @@ import {
   getRoomSessions,
   getUserSessions,
   joinRoom,
+  joinRoomAsync,
   leaveRoom,
   saveActiveUser,
   saveSession,
   subscribeToStore,
   deleteSession,
+  updateRoomTopics,
+  syncSessionToCloud,
+  fetchSessionsFromCloud,
+  fetchAllRoomsFromCloud,
+  saveTeacherGradeToCloud,
+  saveTeacherModelToCloud,
+  fetchTeacherModelFromCloud,
+  getLocalTeacherModel,
 } from "./utils/roomStore";
 
 const jumpTo = (id) => {
@@ -917,10 +936,14 @@ function ReportGraph({ report, compact = false, onSeek }) {
   );
 }
 
-function SessionAudio({ audioKey }) {
-  const [source, setSource] = useState("");
+function SessionAudio({ audioKey, audioUrl }) {
+  const [source, setSource] = useState(audioUrl || "");
 
   useEffect(() => {
+    if (audioUrl) {
+      setSource(audioUrl);
+      return;
+    }
     let url = "";
     if (audioKey) {
       getAudioBlob(audioKey).then((blob) => {
@@ -930,7 +953,7 @@ function SessionAudio({ audioKey }) {
       }).catch(() => setSource(""));
     }
     return () => { if (url) URL.revokeObjectURL(url); };
-  }, [audioKey]);
+  }, [audioKey, audioUrl]);
 
   return <AudioPlayer src={source} className="session-audio-player" />;
 }
@@ -938,14 +961,31 @@ function SessionAudio({ audioKey }) {
 function RoomControl({ user, room, roomSessions, onRoomChange, onUserChange }) {
   const [roomCode, setRoomCode] = useState("");
   const [message, setMessage] = useState("");
+  const [topicsDraft, setTopicsDraft] = useState(() =>
+    (room?.topics && room.topics.length > 0 ? room.topics.join(", ") : "Introduction, Picture Description")
+  );
+
+  useEffect(() => {
+    if (room?.topics?.length) {
+      setTopicsDraft(room.topics.join(", "));
+    }
+  }, [room?.code]);
 
   const handleCreate = () => {
-    const newRoom = createRoom(user);
+    const parsedTopics = topicsDraft.split(",").map((t) => t.trim()).filter(Boolean);
+    const newRoom = createRoom(user, parsedTopics);
     onRoomChange(newRoom);
     setMessage("Your room is ready to receive takes.");
   };
-  const handleJoin = () => {
-    const result = joinRoom(user, roomCode);
+  const handleSaveTopics = () => {
+    if (!room) return;
+    const parsedTopics = topicsDraft.split(",").map((t) => t.trim()).filter(Boolean);
+    const updated = updateRoomTopics(room.code, parsedTopics);
+    onRoomChange({ ...room, topics: updated });
+    setMessage(`Saved ${updated.length} ASL topic${updated.length === 1 ? "" : "s"}.`);
+  };
+  const handleJoin = async () => {
+    const result = await joinRoomAsync(user, roomCode);
     if (result.error) { setMessage(result.error); return; }
     onUserChange(result.user);
     onRoomChange(result.room);
@@ -963,14 +1003,43 @@ function RoomControl({ user, room, roomSessions, onRoomChange, onUserChange }) {
 
   if (user.role === "leader") {
     return <div className="room-control leader-room">
-      <div className="room-control-title"><span><FiUsers /> LEADER ROOM</span><small>YOU RECEIVE AUDIO, TRANSCRIPTS & REPORTS</small></div>
-      {room ? <div className="room-active"><div><span>ROOM CODE</span><b>{room.code}</b><button onClick={copyCode}><FiCopy /> COPY</button></div><p><strong>{roomSessions.length}</strong> take{roomSessions.length === 1 ? "" : "s"} received</p></div> : <div className="room-empty"><p>Create a private room, then give its six-character code to your speakers.</p><button onClick={handleCreate}>Create a room <FiArrowUpRight /></button></div>}
+      <div className="room-control-title"><span><FiUsers /> LEADER ROOM</span><small>YOU RECEIVE AUDIO, TRANSCRIPTS & WASM STATS</small></div>
+      {room ? (
+        <div className="room-active">
+          <div><span>ROOM CODE</span><b>{room.code}</b><button onClick={copyCode}><FiCopy /> COPY</button></div>
+          <p><strong>{roomSessions.length}</strong> take{roomSessions.length === 1 ? "" : "s"} received</p>
+          <div className="room-topics-editor">
+            <input
+              type="text"
+              value={topicsDraft}
+              onChange={(e) => setTopicsDraft(e.target.value)}
+              placeholder="Assigned topics (comma-separated)"
+              aria-label="Assigned ASL topics"
+            />
+            <button type="button" onClick={handleSaveTopics}>Save N Topics</button>
+          </div>
+        </div>
+      ) : (
+        <div className="room-empty">
+          <p>Create a private room with N ASL topics, then share its 6-character code with your speakers.</p>
+          <div className="room-topics-editor">
+            <input
+              type="text"
+              value={topicsDraft}
+              onChange={(e) => setTopicsDraft(e.target.value)}
+              placeholder="Topics: Introduction, Picture Description"
+              aria-label="Assigned ASL topics"
+            />
+            <button onClick={handleCreate}>Create a room <FiArrowUpRight /></button>
+          </div>
+        </div>
+      )}
       {message && <small className="room-message">{message}</small>}
     </div>;
   }
 
   return <div className="room-control participant-room">
-    <div className="room-control-title"><span><FiUsers /> SPEAKER ROOM</span><small>SEND THIS TAKE TO A LEADER</small></div>
+    <div className="room-control-title"><span><FiUsers /> SPEAKER ROOM</span><small>WASM RUNS LOCALLY &bull; SENDS AUDIO + STATS TO LEADER</small></div>
     {room ? <div className="room-active"><div><span>SENDING TO</span><b>{room.code}</b><small>{room.leaderName.toUpperCase()}’S ROOM</small></div><button className="leave-room" onClick={handleLeave}>Leave room <FiX /></button></div> : <div className="room-join"><input value={roomCode} onChange={(event) => setRoomCode(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))} placeholder="ROOM CODE" aria-label="Room code" /><button onClick={handleJoin}>Join room <FiArrowUpRight /></button></div>}
     {message && <small className="room-message">{message}</small>}
   </div>;
@@ -998,7 +1067,7 @@ function SessionDetail({ session }) {
         <span>{session.userName || "SPEAKER TAKE"}</span>
         <strong>{report.focus.title}</strong>
       </div>
-      <SessionAudio audioKey={session.audioKey} />
+      <SessionAudio audioKey={session.audioKey} audioUrl={session.audioUrl} />
       
       {ev && (
         <div className="evaluation-scorecard">
@@ -1036,12 +1105,28 @@ function Studio({ user, onUserChange }) {
   const [practiceTopic, setPracticeTopic] = useState("Product Pitch");
   const [room, setRoom] = useState(() => user.role === "leader" ? getLeaderRoom(user.id) : getRoom(user.activeRoomCode));
   const [roomSessions, setRoomSessions] = useState([]);
+  const [wasmStatus, setWasmStatus] = useState("");
 
-  const refreshRoom = useCallback(() => {
+  const refreshRoom = useCallback(async () => {
     const nextRoom = user.role === "leader" ? getLeaderRoom(user.id) : getRoom(user.activeRoomCode);
     setRoom(nextRoom);
-    setRoomSessions(nextRoom ? getRoomSessions(nextRoom.code) : []);
+    if (nextRoom) {
+      const localList = getRoomSessions(nextRoom.code);
+      setRoomSessions(localList);
+      if (isSupabaseConfigured()) {
+        const cloudList = await fetchSessionsFromCloud({ roomCode: nextRoom.code });
+        if (cloudList?.length) setRoomSessions(cloudList);
+      }
+    } else {
+      setRoomSessions([]);
+    }
   }, [user]);
+
+  useEffect(() => {
+    if (room?.topics?.length && !room.topics.includes(practiceTopic)) {
+      setPracticeTopic(room.topics[0]);
+    }
+  }, [room?.code]);
 
   useEffect(() => {
     refreshRoom();
@@ -1050,35 +1135,73 @@ function Studio({ user, onUserChange }) {
 
   const persistCompletedSession = useCallback(async (take) => {
     const cleanTopic = (practiceTopic && practiceTopic.trim()) ? practiceTopic.trim() : "Speech Practice";
+    const topicIdx = room?.topics?.length ? Math.max(0, room.topics.indexOf(cleanTopic)) : 0;
     const report = buildReport(take);
     report.focus.title = cleanTopic.toUpperCase();
 
-    let audioKey = null;
-    try { audioKey = await saveAudioBlob(take.audio); } catch (storageError) { console.error(storageError); }
-    saveSession({
+    const baseSession = {
       id: `take-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       createdAt: new Date().toISOString(),
       userId: user.id,
       userName: user.name,
       userRole: user.role,
-      roomCode: user.role === "participant" ? user.activeRoomCode : null,
-      audioKey,
+      roomCode: user.role === "participant" ? user.activeRoomCode : (room?.code || null),
       topic: cleanTopic,
       name: cleanTopic,
+      topicIndex: topicIdx,
       ...take,
       report,
-    });
+    };
+
+    const features = extractSpeechFeatures(baseSession);
+    const teacherModel = room?.leaderId
+      ? (await fetchTeacherModelFromCloud(room.leaderId)) || getLocalTeacherModel(room.leaderId)
+      : null;
+    const aiEvaluation = predictWithTeacherModel(
+      { ...baseSession, features },
+      report.evaluation,
+      teacherModel
+    );
+    report.evaluation = aiEvaluation;
+
+    const aiRemark = generateStudentProgressRemark(user.name, [baseSession]);
+
+    let audioKey = null;
+    try { audioKey = await saveAudioBlob(take.audio); } catch (storageError) { console.error(storageError); }
+
+    const sessionPayload = {
+      ...baseSession,
+      audioKey,
+      features,
+      aiEvaluation,
+      aiRemark,
+      report,
+    };
+
+    saveSession(sessionPayload);
+    await syncSessionToCloud(sessionPayload, take.audio);
+    setWasmStatus("");
     refreshRoom();
-  }, [practiceTopic, refreshRoom, user]);
+  }, [practiceTopic, refreshRoom, room, user]);
 
   const recorder = useRecorder({
-    metadata: { roomCode: user.role === "participant" ? user.activeRoomCode : "", speaker: user.name, speakerRole: user.role },
+    metadata: {
+      roomCode: user.role === "participant" ? user.activeRoomCode : "",
+      speaker: user.name,
+      speakerRole: user.role,
+      onProgress: (p) => {
+        if (p?.stage === "decoding") setWasmStatus("DECODING AUDIO...");
+        else if (p?.stage === "downloading" || p?.stage === "loading") setWasmStatus(`WASM LOADING ${p.modelName || "WHISPER"} (${p.progress || 0}%)`);
+        else if (p?.stage === "transcribing") setWasmStatus(`WASM TRANSCRIBING (${p.modelName || "WHISPER"})...`);
+        else if (p?.stage === "fallback") setWasmStatus(`SWITCHING TO ${p.modelName || "TINY"}...`);
+      },
+    },
     onComplete: persistCompletedSession,
   });
   const { recording, isPaused, pauseCount, audioStream, audioURL, transcript, language, duration, isAnalyzing, error, startRecording, pauseRecording, resumeRecording, stopRecording, analyzeFile } = recorder;
   const report = buildReport({ transcript, duration, language, pauseCount });
   const hasTake = Boolean(transcript);
-  const status = recording ? (isPaused ? "RECORDING PAUSED" : "LISTENING LIVE") : isAnalyzing ? "BUILDING REPORT" : hasTake ? "TAKE COMPLETE" : "STUDIO READY";
+  const status = recording ? (isPaused ? "RECORDING PAUSED" : "LISTENING LIVE") : isAnalyzing ? (wasmStatus || "WASM ANALYZING") : hasTake ? "TAKE COMPLETE" : "STUDIO READY";
   const downloadText = () => downloadFile(transcript, "ora-voice-note.txt", "text/plain;charset=utf-8");
   const downloadReport = () => downloadFile(reportText({ ...report, duration }, transcript), "ora-focused-report.txt", "text/plain;charset=utf-8");
 
@@ -1108,6 +1231,21 @@ function Studio({ user, onUserChange }) {
         <span className="studio-status"><i className={recording || isAnalyzing ? "is-pulsing" : ""} /> {status}</span>
         <button className="dots" aria-label="More options"><FiMoreHorizontal /></button>
       </div>
+      {room?.topics?.length > 0 && (
+        <div className="room-topic-pills">
+          <span className="pill-label">ASSIGNED ASL TOPICS:</span>
+          {room.topics.map((t, idx) => (
+            <button
+              key={t}
+              type="button"
+              className={`topic-pill-btn ${practiceTopic === t ? "is-active" : ""}`}
+              onClick={() => setPracticeTopic(t)}
+            >
+              {idx + 1}. {t}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="studio-stage">
         <div className="record-column">
           <div className="record-caption"><span>YOUR TURN</span><span>{room && user.role === "participant" ? `ROOM ${room.code}` : "NO SCRIPT NEEDED"}</span></div>
@@ -2331,22 +2469,85 @@ function TopicComparisonReportView({ sessions, initialTopic, onSelectTopic }) {
   );
 }
 
+function parseFolderTopicAndStudent(file) {
+  const rel = file.webkitRelativePath || "";
+  const parts = rel.split("/").filter(Boolean);
+  const rawName = file.name.replace(/\.(mp3|wav|m4a|webm|flac|ogg)$/i, "");
+  const cleanStudent = rawName
+    .replace(/\(\d+\)/g, "")
+    .replace(/[_-]?(take\s*#?\d+|v\d+|draft|final).*$/i, "")
+    .replace(/[_-]+/g, " ")
+    .trim();
+
+  if (parts.length >= 2) {
+    const folderTopic = parts[parts.length - 2].replace(/[_-]+/g, " ").trim();
+    return {
+      topic: folderTopic || cleanStudent || "Speech Practice",
+      studentName: cleanStudent || "Student",
+      displayName: `${folderTopic} — ${cleanStudent || rawName}`,
+    };
+  }
+
+  const cleanTitle = rawName.replace(/[_-]+/g, " ").trim();
+  return {
+    topic: cleanTitle || "Speech Practice",
+    studentName: cleanStudent || "Student",
+    displayName: cleanTitle || file.name,
+  };
+}
+
 function AnalystDashboard({ user }) {
   const [sessions, setSessions] = useState(() => getUserSessions(user.id));
+  const [cloudRooms, setCloudRooms] = useState([]);
+  const [roomFilter, setRoomFilter] = useState("ALL");
+  const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState({ current: 0, total: 0, filename: "", stage: "" });
-  const [activeTab, setActiveTab] = useState("batch"); // "batch" | "trends" | "comparisons" | "summary"
+  const [activeTab, setActiveTab] = useState("batch"); // "batch" | "topics" | "students" | "trends" | "comparisons" | "summary"
   const [selectedComparisonTopic, setSelectedComparisonTopic] = useState(null);
   const [dragActive, setDragActive] = useState(false);
   const [selectedTakeId, setSelectedTakeId] = useState(null);
   const [filterQuery, setFilterQuery] = useState("");
+  const [teacherModel, setTeacherModel] = useState(() => getLocalTeacherModel(user.id) || { sampleCount: 0, ready: false, weights: {} });
+  const [gradeDrafts, setGradeDrafts] = useState({});
+  const [gradeToast, setGradeToast] = useState("");
 
   const folderInputRef = useRef(null);
   const filesInputRef = useRef(null);
 
-  const refresh = useCallback(() => {
-    setSessions(getUserSessions(user.id));
-  }, [user.id]);
+  const refresh = useCallback(async () => {
+    const localOwn = getUserSessions(user.id);
+    if (isSupabaseConfigured()) {
+      setIsSyncingCloud(true);
+      try {
+        const [roomsList, cloudSessions] = await Promise.all([
+          fetchAllRoomsFromCloud(),
+          fetchSessionsFromCloud(roomFilter !== "ALL" ? { roomCode: roomFilter } : {}),
+        ]);
+        setCloudRooms(roomsList || []);
+        const mergedMap = new Map();
+        [...(cloudSessions || []), ...localOwn].forEach((s) => {
+          if (!mergedMap.has(s.id)) mergedMap.set(s.id, s);
+        });
+        const merged = Array.from(mergedMap.values()).filter((s) =>
+          roomFilter === "ALL" ? true : s.roomCode === roomFilter
+        );
+        setSessions(merged);
+        const remoteModel = await fetchTeacherModelFromCloud(user.id);
+        const retrained = trainTeacherModel(merged);
+        setTeacherModel(retrained.sampleCount >= (remoteModel?.sampleCount || 0) ? retrained : remoteModel);
+      } finally {
+        setIsSyncingCloud(false);
+      }
+    } else {
+      const allLocal = JSON.parse(localStorage.getItem("ora.sessions.v1") || "[]");
+      const combined = roomFilter === "ALL"
+        ? (allLocal.length ? allLocal : localOwn)
+        : allLocal.filter((s) => s.roomCode === roomFilter);
+      setSessions(combined);
+      setTeacherModel(trainTeacherModel(combined));
+    }
+  }, [user.id, roomFilter]);
 
   useEffect(() => {
     refresh();
@@ -2402,12 +2603,28 @@ function AnalystDashboard({ user }) {
 
       try {
         const localDurationPromise = readAudioDuration(file);
+        const parsed = parseFolderTopicAndStudent(file);
 
         let response = { transcript: "", duration: 0, language: "en" };
         try {
-          response = await uploadAudio(file);
+          response = await uploadAudio(file, {
+            onProgress: (p) => {
+              const stageMsg =
+                p?.stage === "downloading" || p?.stage === "loading"
+                  ? `Wasm loading ${p.modelName || "Whisper"} (${p.progress || 0}%)`
+                  : p?.stage === "transcribing"
+                  ? `Wasm transcribing ${file.name} (${p.modelName || "Whisper"})...`
+                  : `Processing ${file.name} (${i + 1}/${files.length})...`;
+              setProgress({
+                current: i + 1,
+                total: files.length,
+                filename: file.name,
+                stage: stageMsg,
+              });
+            },
+          });
         } catch (uploadErr) {
-          console.warn("Backend transcription failed or server offline, using local acoustic fallback:", uploadErr);
+          console.warn("Wasm/Backend transcription failed, using local acoustic fallback:", uploadErr);
         }
 
         const localDuration = await localDurationPromise;
@@ -2420,37 +2637,47 @@ function AnalystDashboard({ user }) {
           finalTranscript = `Audio take recorded from ${file.name}. Acoustically tracked across ${Math.round(finalDuration)} seconds of continuous spoken delivery.`;
         }
 
-        const cleanTitle = file.name
-          .replace(/\.(mp3|wav|m4a|webm|flac|ogg)$/i, "")
-          .replace(/[_-]+/g, " ")
-          .trim();
-
         // Build authentic report with full 50-mark standard criteria
         const report = buildReport({
           transcript: finalTranscript,
           duration: finalDuration,
           language: response.language || "Detected automatically",
-          pauseCount: Math.max(1, Math.round(finalDuration / 7)),
+          pauseCount: response.pauseCountFromChunks || Math.max(1, Math.round(finalDuration / 7)),
         });
 
-        report.focus.title = cleanTitle.toUpperCase();
+        report.focus.title = parsed.displayName.toUpperCase();
 
-        const audioKey = await saveAudioBlob(file).catch(() => null);
-
-        saveSession({
+        const baseSession = {
           id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           createdAt: new Date(file.lastModified || Date.now()).toISOString(),
           userId: user.id,
-          userName: user.name,
-          userRole: user.role,
-          audioKey,
-          topic: cleanTitle,
-          name: cleanTitle,
+          userName: parsed.studentName,
+          userRole: "participant",
+          roomCode: roomFilter !== "ALL" ? roomFilter : null,
+          topic: parsed.topic,
+          name: parsed.displayName,
           transcript: finalTranscript,
           language: response.language || "en",
           duration: finalDuration,
           report,
-        });
+        };
+
+        const features = extractSpeechFeatures(baseSession);
+        const aiEvaluation = predictWithTeacherModel({ ...baseSession, features }, report.evaluation, teacherModel);
+        report.evaluation = aiEvaluation;
+
+        const audioKey = await saveAudioBlob(file).catch(() => null);
+        const sessionObj = {
+          ...baseSession,
+          audioKey,
+          features,
+          aiEvaluation,
+          aiRemark: generateStudentProgressRemark(parsed.studentName, [baseSession]),
+          report,
+        };
+
+        saveSession(sessionObj);
+        await syncSessionToCloud(sessionObj, file);
       } catch (err) {
         console.error("Failed to process:", file.name, err);
       }
@@ -2460,6 +2687,74 @@ function AnalystDashboard({ user }) {
     setProgress({ current: 0, total: 0, filename: "", stage: "" });
     refresh();
     window.dispatchEvent(new Event("storage"));
+  };
+
+  const getDraftForSession = (session) => {
+    if (gradeDrafts[session.id]) return gradeDrafts[session.id];
+    const eff = getEffectiveEvaluation(session);
+    return {
+      pronunciation: eff.pronunciation ?? 8,
+      vocabulary: eff.vocabulary ?? 8,
+      grammar: eff.grammar ?? 8,
+      fluency: eff.fluency ?? 8,
+      coherence: eff.coherence ?? 8,
+      remark: session.teacherRemark || "",
+    };
+  };
+
+  const updateDraftPillar = (session, pillar, val) => {
+    const current = getDraftForSession(session);
+    const num = Math.max(1, Math.min(10, Number(val) || 1));
+    setGradeDrafts((prev) => ({
+      ...prev,
+      [session.id]: { ...current, [pillar]: num },
+    }));
+  };
+
+  const updateDraftRemark = (session, remark) => {
+    const current = getDraftForSession(session);
+    setGradeDrafts((prev) => ({
+      ...prev,
+      [session.id]: { ...current, remark },
+    }));
+  };
+
+  const handleSaveTeacherGrade = async (session) => {
+    const draft = getDraftForSession(session);
+    const total = PILLARS.reduce((sum, p) => sum + Number(draft[p] || 0), 0);
+    const teacherGrade = {
+      pronunciation: Number(draft.pronunciation),
+      vocabulary: Number(draft.vocabulary),
+      grammar: Number(draft.grammar),
+      fluency: Number(draft.fluency),
+      coherence: Number(draft.coherence),
+      total,
+      max: 50,
+    };
+
+    await saveTeacherGradeToCloud(session.id, {
+      teacherGrade,
+      teacherRemark: draft.remark || "",
+      gradedBy: user.name,
+    });
+
+    const updatedSessions = sessions.map((s) =>
+      s.id === session.id
+        ? { ...s, teacherGrade, teacherRemark: draft.remark || "", gradedBy: user.name }
+        : s
+    );
+    setSessions(updatedSessions);
+
+    const newModel = trainTeacherModel(updatedSessions);
+    setTeacherModel(newModel);
+    await saveTeacherModelToCloud(user.id, newModel);
+
+    setGradeToast(
+      newModel.ready
+        ? `Grade saved (${total}/50). ML model retrained on ${newModel.sampleCount} teacher grades (±${newModel.maeTotal} MAE).`
+        : `Grade saved (${total}/50). ${Math.max(0, 5 - newModel.sampleCount)} more grade(s) to activate ML calibration.`
+    );
+    setTimeout(() => setGradeToast(""), 5000);
   };
 
   const handleFolderUpload = (event) => {
@@ -2602,19 +2897,66 @@ function AnalystDashboard({ user }) {
   // Cohort Analytics Summary
   const totalTakes = sessions.length;
   const avgScore = totalTakes > 0
-    ? (sessions.reduce((acc, s) => acc + ((s.report?.evaluation?.total) || 40), 0) / totalTakes).toFixed(1)
+    ? (sessions.reduce((acc, s) => acc + (getEffectiveEvaluation(s)?.total || 40), 0) / totalTakes).toFixed(1)
     : "—";
   const avgWpm = totalTakes > 0
     ? Math.round(sessions.reduce((acc, s) => acc + (s.report?.wpm || 120), 0) / totalTakes)
     : "—";
   const totalDuration = sessions.reduce((acc, s) => acc + (s.duration || 0), 0);
 
+  // N Topics Matrix (Group by Topic)
+  const topicGroups = Object.entries(groupSimilarTakes(sessions)).map(([key, list]) => {
+    const label = list[0]?.topic || key;
+    const avgTopicScore = list.length
+      ? (list.reduce((sum, s) => sum + (getEffectiveEvaluation(s)?.total || 0), 0) / list.length).toFixed(1)
+      : "0";
+    const avgTopicWpm = list.length
+      ? Math.round(list.reduce((sum, s) => sum + (s.wpm || s.report?.wpm || 0), 0) / list.length)
+      : 0;
+    return {
+      key,
+      label,
+      takes: list,
+      avgScore: avgTopicScore,
+      avgWpm: avgTopicWpm,
+      remark: generateClassTopicRemark(label, list),
+    };
+  });
+
+  // M Students Matrix (Group by Student across N Topics)
+  const studentMap = new Map();
+  sessions.forEach((s) => {
+    const studentName = (s.userName || "Student").trim();
+    const mapKey = studentName.toLowerCase();
+    if (!studentMap.has(mapKey)) {
+      studentMap.set(mapKey, { studentName, takes: [] });
+    }
+    studentMap.get(mapKey).takes.push(s);
+  });
+  const studentGroups = Array.from(studentMap.values()).map((entry) => {
+    const sortedTakes = [...entry.takes].sort(
+      (a, b) => (a.topicIndex ?? 0) - (b.topicIndex ?? 0) || new Date(a.createdAt) - new Date(b.createdAt)
+    );
+    const firstScore = getEffectiveEvaluation(sortedTakes[0])?.total || 0;
+    const latestScore = getEffectiveEvaluation(sortedTakes[sortedTakes.length - 1])?.total || 0;
+    const growthDelta = sortedTakes.length > 1 ? latestScore - firstScore : 0;
+    return {
+      studentName: entry.studentName,
+      takes: sortedTakes,
+      firstScore,
+      latestScore,
+      growthDelta,
+      remark: generateStudentProgressRemark(entry.studentName, sortedTakes),
+    };
+  });
+
   const filteredSessions = sessions.filter((s) => {
     if (!filterQuery.trim()) return true;
     const q = filterQuery.toLowerCase();
     const title = (s.report?.focus?.title || s.name || "").toLowerCase();
+    const student = (s.userName || "").toLowerCase();
     const transcript = (s.transcript || "").toLowerCase();
-    return title.includes(q) || transcript.includes(q);
+    return title.includes(q) || student.includes(q) || transcript.includes(q);
   });
 
   return (
@@ -2754,6 +3096,45 @@ function AnalystDashboard({ user }) {
         )}
       </div>
 
+      {/* Teacher ML Calibration & Cloud Sync Strip */}
+      <div className="teacher-status-strip">
+        <div className="teacher-status-left">
+          <span className={`ml-status-badge ${teacherModel?.ready ? "is-calibrated" : ""}`}>
+            <FiSliders />{" "}
+            {teacherModel?.ready
+              ? `ML CALIBRATED (${teacherModel.sampleCount} TEACHER GRADES · ±${teacherModel.maeTotal} MAE)`
+              : `ML LEARNING (${teacherModel?.sampleCount || 0}/5 TEACHER GRADES)`}
+          </span>
+          <span className={`cloud-status-badge ${isSupabaseConfigured() ? "is-online" : ""}`}>
+            {isSupabaseConfigured() ? "SUPABASE SYNC ACTIVE" : "LOCAL STORAGE MODE"}
+          </span>
+          {gradeToast && <span className="grade-toast-pill">{gradeToast}</span>}
+        </div>
+        <div className="teacher-room-filter">
+          <label htmlFor="teacher-room-select">ROOM:</label>
+          <select
+            id="teacher-room-select"
+            value={roomFilter}
+            onChange={(e) => setRoomFilter(e.target.value)}
+          >
+            <option value="ALL">ALL COHORTS &amp; FOLDERS</option>
+            {cloudRooms.map((r) => (
+              <option key={r.code} value={r.code}>
+                {r.code} ({r.leaderName})
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="tool-action-btn"
+            onClick={refresh}
+            disabled={isSyncingCloud}
+          >
+            <FiRefreshCw /> {isSyncingCloud ? "SYNCING..." : "SYNC"}
+          </button>
+        </div>
+      </div>
+
       {/* Workstation View Tabs & Controls */}
       <div className="analyst-view-toolbar">
         <div className="toolbar-left-tabs">
@@ -2762,28 +3143,42 @@ function AnalystDashboard({ user }) {
             className={`tab-btn ${activeTab === "batch" ? "is-active" : ""}`}
             onClick={() => setActiveTab("batch")}
           >
-            <FiLayers /> BATCH TAKES ({sessions.length})
+            <FiLayers /> GRADEBOOK ({sessions.length})
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === "topics" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("topics")}
+          >
+            <FiTag /> TOPIC ANALYSIS ({topicGroups.length})
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === "students" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("students")}
+          >
+            <FiUsers /> STUDENT PROGRESS ({studentGroups.length})
           </button>
           <button
             type="button"
             className={`tab-btn ${activeTab === "trends" ? "is-active" : ""}`}
             onClick={() => setActiveTab("trends")}
           >
-            <FiTrendingUp /> COHORT GROWTH TRENDS
+            <FiTrendingUp /> COHORT TRENDS
           </button>
           <button
             type="button"
             className={`tab-btn ${activeTab === "comparisons" ? "is-active" : ""}`}
             onClick={() => setActiveTab("comparisons")}
           >
-            <FiFileText /> TOPIC COMPARISON REPORT ({Object.keys(groupSimilarTakes(sessions)).length})
+            <FiFileText /> COMPARISON REPORT ({topicGroups.length})
           </button>
           <button
             type="button"
             className={`tab-btn ${activeTab === "summary" ? "is-active" : ""}`}
             onClick={() => setActiveTab("summary")}
           >
-            <FiAward /> COHORT BENCHMARKS
+            <FiAward /> BENCHMARKS
           </button>
         </div>
 
@@ -2930,26 +3325,70 @@ function AnalystDashboard({ user }) {
                           </div>
                         </div>
 
-                        {session.audioKey && (
+                        {(session.audioKey || session.audioUrl) && (
                           <div className="take-player-wrap">
-                            <SessionAudio audioKey={session.audioKey} />
+                            <SessionAudio audioKey={session.audioKey} audioUrl={session.audioUrl} />
                           </div>
                         )}
 
                         {/* Standard 50-mark Scorecard */}
                         <div className="evaluation-scorecard">
                           <div className="scorecard-header">
-                            <span>STANDARD SPEAKING SKILLS CRITERIA</span>
-                            <strong>{totalScore} <small>/ 50 MARKS</small></strong>
+                            <span>{session.teacherGrade ? "TEACHER FINAL ASL GRADE" : "AI / CALIBRATED ASL SCORE"}</span>
+                            <strong>{getEffectiveEvaluation(session)?.total || totalScore} <small>/ 50 MARKS</small></strong>
                           </div>
                           <div className="scorecard-grid">
-                            <div className="score-item"><span>Pronunciation</span><b>{ev.pronunciation}/10</b></div>
-                            <div className="score-item"><span>Vocabulary</span><b>{ev.vocabulary}/10</b></div>
-                            <div className="score-item"><span>Grammar</span><b>{ev.grammar}/10</b></div>
-                            <div className="score-item"><span>Fluency</span><b>{ev.fluency}/10</b></div>
-                            <div className="score-item"><span>Coherence</span><b>{ev.coherence}/10</b></div>
+                            <div className="score-item"><span>Pronunciation</span><b>{getEffectiveEvaluation(session)?.pronunciation ?? ev.pronunciation}/10</b></div>
+                            <div className="score-item"><span>Vocabulary</span><b>{getEffectiveEvaluation(session)?.vocabulary ?? ev.vocabulary}/10</b></div>
+                            <div className="score-item"><span>Grammar</span><b>{getEffectiveEvaluation(session)?.grammar ?? ev.grammar}/10</b></div>
+                            <div className="score-item"><span>Fluency</span><b>{getEffectiveEvaluation(session)?.fluency ?? ev.fluency}/10</b></div>
+                            <div className="score-item"><span>Coherence</span><b>{getEffectiveEvaluation(session)?.coherence ?? ev.coherence}/10</b></div>
                           </div>
                         </div>
+
+                        {/* Teacher Grading & Online ML Calibration */}
+                        {(() => {
+                          const draft = getDraftForSession(session);
+                          const draftTotal = PILLARS.reduce((sum, p) => sum + Number(draft[p] || 0), 0);
+                          return (
+                            <div className="teacher-grade-panel">
+                              <div className="teacher-grade-head">
+                                <span className="eyebrow"><i /> TEACHER ASL GRADING (TRAINS ML SCORER)</span>
+                                <strong>{draftTotal} / 50</strong>
+                              </div>
+                              <div className="teacher-sliders-grid">
+                                {PILLARS.map((pillar) => (
+                                  <label key={pillar} className="teacher-pillar-input">
+                                    <span>{pillar.toUpperCase()}</span>
+                                    <input
+                                      type="range"
+                                      min="1"
+                                      max="10"
+                                      value={draft[pillar]}
+                                      onChange={(e) => updateDraftPillar(session, pillar, e.target.value)}
+                                    />
+                                    <b>{draft[pillar]}/10</b>
+                                  </label>
+                                ))}
+                              </div>
+                              <div className="teacher-remark-row">
+                                <input
+                                  type="text"
+                                  value={draft.remark}
+                                  onChange={(e) => updateDraftRemark(session, e.target.value)}
+                                  placeholder="Teacher remark for student ASL record..."
+                                />
+                                <button
+                                  type="button"
+                                  className="action-btn is-primary"
+                                  onClick={() => handleSaveTeacherGrade(session)}
+                                >
+                                  <FiCheck /> SAVE GRADE &amp; TRAIN ML
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
 
                         {/* Reworked Report Graph */}
                         <div className="take-graph-wrap">
@@ -2966,6 +3405,134 @@ function AnalystDashboard({ user }) {
                   </article>
                 );
               })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab: Topic Analysis (How the class did on each of N topics) */}
+      {activeTab === "topics" && (
+        <div className="analyst-tab-content">
+          <div className="trends-tab-header">
+            <span className="eyebrow"><i /> N TOPICS &times; M STUDENTS CLASS ANALYSIS</span>
+            <h3>CLASS PERFORMANCE BY TOPIC</h3>
+            <p>Aggregate ASL scores, pacing, and an AI class remark for each assigned topic across all participating students.</p>
+          </div>
+
+          {topicGroups.length === 0 ? (
+            <div className="analyst-empty-state">
+              <FiTag className="empty-icon" />
+              <span>NO TOPIC DATA YET</span>
+              <p>Upload a topic folder or sync student takes from a Leader Room to view per-topic class analysis.</p>
+            </div>
+          ) : (
+            <div className="nxm-cards-grid">
+              {topicGroups.map((tg) => (
+                <article key={tg.key} className="nxm-card">
+                  <div className="nxm-card-head">
+                    <div>
+                      <span className="eyebrow"><i /> TOPIC</span>
+                      <h4>{tg.label.toUpperCase()}</h4>
+                    </div>
+                    <div className="nxm-score-badge">
+                      <strong>{tg.avgScore}</strong>
+                      <small>/ 50 AVG</small>
+                    </div>
+                  </div>
+
+                  <div className="nxm-meta-row">
+                    <span><FiUsers /> {tg.takes.length} STUDENT{tg.takes.length === 1 ? "" : "S"}</span>
+                    <span><FiActivity /> {tg.avgWpm} AVG WPM</span>
+                  </div>
+
+                  <div className="nxm-ai-remark">
+                    <span>AI CLASS REMARK</span>
+                    <p>{tg.remark}</p>
+                  </div>
+
+                  <div className="nxm-mini-list">
+                    {tg.takes.map((s) => {
+                      const eff = getEffectiveEvaluation(s);
+                      return (
+                        <div key={s.id} className="nxm-mini-row">
+                          <span className="nxm-student-name">{s.userName || s.name}</span>
+                          <span className="nxm-student-meta">
+                            {s.wpm || s.report?.wpm || 0} WPM &bull; {eff?.total || 0}/50 {s.teacherGrade ? "(Graded)" : "(AI)"}
+                          </span>
+                          <button
+                            type="button"
+                            className="nxm-jump-btn"
+                            onClick={() => {
+                              setSelectedTakeId(s.id);
+                              setActiveTab("batch");
+                            }}
+                          >
+                            GRADE <FiChevronRight />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab: Student Progress (Each student's growth across N topics + AI remark) */}
+      {activeTab === "students" && (
+        <div className="analyst-tab-content">
+          <div className="trends-tab-header">
+            <span className="eyebrow"><i /> INDIVIDUAL ASL PROGRESSION ACROSS TOPICS</span>
+            <h3>STUDENT GROWTH &amp; AI REMARKS</h3>
+            <p>Tracks each student chronologically across all N assigned topics with score growth deltas and personalized AI remarks.</p>
+          </div>
+
+          {studentGroups.length === 0 ? (
+            <div className="analyst-empty-state">
+              <FiUsers className="empty-icon" />
+              <span>NO STUDENT RECORDS YET</span>
+              <p>Student takes synced from Rooms or uploaded via topic folders will appear here grouped by student.</p>
+            </div>
+          ) : (
+            <div className="nxm-cards-grid">
+              {studentGroups.map((sg) => (
+                <article key={sg.studentName} className="nxm-card">
+                  <div className="nxm-card-head">
+                    <div>
+                      <span className="eyebrow"><i /> STUDENT</span>
+                      <h4>{sg.studentName.toUpperCase()}</h4>
+                    </div>
+                    <div className={`nxm-growth-badge ${sg.growthDelta > 0 ? "is-up" : sg.growthDelta < 0 ? "is-down" : ""}`}>
+                      <strong>{sg.latestScore}/50</strong>
+                      <small>
+                        {sg.takes.length > 1
+                          ? `${sg.growthDelta >= 0 ? "+" : ""}${sg.growthDelta} PTS GROWTH`
+                          : "1 TOPIC RECORDED"}
+                      </small>
+                    </div>
+                  </div>
+
+                  <div className="nxm-timeline-strip">
+                    {sg.takes.map((t, i) => {
+                      const eff = getEffectiveEvaluation(t);
+                      return (
+                        <div key={t.id} className="nxm-timeline-node">
+                          <small>#{i + 1} {t.topic}</small>
+                          <b>{eff?.total || 0}/50</b>
+                          <span>{t.wpm || t.report?.wpm || 0} WPM</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="nxm-ai-remark">
+                    <span>AI STUDENT REMARK</span>
+                    <p>{sg.remark}</p>
+                  </div>
+                </article>
+              ))}
             </div>
           )}
         </div>

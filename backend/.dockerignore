@@ -1,0 +1,5 @@
+node_modules
+uploads
+.env
+whisper-service/__pycache__
+*.log

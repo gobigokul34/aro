@@ -1,9 +1,18 @@
+import { supabase, isSupabaseConfigured } from "./supabaseClient";
+
 const ROOMS_KEY = "ora.rooms.v1";
 const SESSIONS_KEY = "ora.sessions.v1";
 const USER_KEY = "ora.active-user.v1";
+const TEACHER_MODEL_KEY = "ora.teacher-models.v1";
 const UPDATE_EVENT = "ora-data-update";
 
-const read = (key) => JSON.parse(localStorage.getItem(key) || "[]");
+const read = (key, fallback = "[]") => {
+  try {
+    return JSON.parse(localStorage.getItem(key) || fallback);
+  } catch {
+    return JSON.parse(fallback);
+  }
+};
 const write = (key, value) => localStorage.setItem(key, JSON.stringify(value));
 
 function notify() {
@@ -41,24 +50,115 @@ export function createUser({ name, role }) {
   return { id: `ora-user-${identity}`, name: cleanName, role, activeRoomCode: null };
 }
 
-export function createRoom(leader) {
+export function createRoom(leader, topics = []) {
   const rooms = read(ROOMS_KEY);
+  const cleanTopics = Array.isArray(topics)
+    ? topics.map((t) => String(t).trim()).filter(Boolean)
+    : [];
   const room = {
     id: makeId("room"),
     code: makeRoomCode(rooms),
     leaderId: leader.id,
     leaderName: leader.name,
+    topics: cleanTopics,
     createdAt: new Date().toISOString(),
   };
   rooms.unshift(room);
   write(ROOMS_KEY, rooms);
   notify();
+
+  if (isSupabaseConfigured()) {
+    supabase
+      .from("rooms")
+      .upsert({
+        id: room.id,
+        code: room.code,
+        leader_id: room.leaderId,
+        leader_name: room.leaderName,
+        topics: room.topics,
+        created_at: room.createdAt,
+      })
+      .then(({ error }) => {
+        if (error) console.warn("Supabase room sync failed:", error.message);
+      });
+  }
+
   return room;
+}
+
+export function updateRoomTopics(roomCode, topics = []) {
+  const cleanTopics = topics.map((t) => String(t).trim()).filter(Boolean);
+  const rooms = read(ROOMS_KEY);
+  const idx = rooms.findIndex((r) => r.code === roomCode);
+  if (idx >= 0) {
+    rooms[idx] = { ...rooms[idx], topics: cleanTopics };
+    write(ROOMS_KEY, rooms);
+    notify();
+  }
+  if (isSupabaseConfigured()) {
+    supabase
+      .from("rooms")
+      .update({ topics: cleanTopics })
+      .eq("code", roomCode)
+      .then(({ error }) => {
+        if (error) console.warn("Supabase room topics update failed:", error.message);
+      });
+  }
+  return cleanTopics;
 }
 
 export function getRoom(roomCode) {
   if (!roomCode) return null;
   return read(ROOMS_KEY).find((room) => room.code === roomCode.toUpperCase()) || null;
+}
+
+export async function fetchRoomFromCloud(roomCode) {
+  if (!roomCode) return null;
+  const code = roomCode.toUpperCase();
+  if (!isSupabaseConfigured()) return getRoom(code);
+
+  const { data, error } = await supabase
+    .from("rooms")
+    .select("*")
+    .eq("code", code)
+    .maybeSingle();
+
+  if (error || !data) return getRoom(code);
+
+  const room = {
+    id: data.id,
+    code: data.code,
+    leaderId: data.leader_id,
+    leaderName: data.leader_name,
+    topics: Array.isArray(data.topics) ? data.topics : [],
+    createdAt: data.created_at,
+  };
+
+  const rooms = read(ROOMS_KEY);
+  const idx = rooms.findIndex((r) => r.code === room.code);
+  if (idx >= 0) rooms[idx] = room;
+  else rooms.unshift(room);
+  write(ROOMS_KEY, rooms);
+  return room;
+}
+
+export async function fetchAllRoomsFromCloud() {
+  if (!isSupabaseConfigured()) return read(ROOMS_KEY);
+  const { data, error } = await supabase
+    .from("rooms")
+    .select("*")
+    .order("created_at", { ascending: false });
+
+  if (error || !data) return read(ROOMS_KEY);
+
+  return data.map((d) => ({
+    id: d.id,
+    code: d.code,
+    leaderId: d.leader_id,
+    leaderName: d.leader_name,
+    topics: Array.isArray(d.topics) ? d.topics : [],
+    createdAt: d.created_at,
+  }));
 }
 
 export function getLeaderRoom(leaderId) {
@@ -67,6 +167,15 @@ export function getLeaderRoom(leaderId) {
 
 export function joinRoom(user, roomCode) {
   const room = getRoom(roomCode);
+  if (!room) return { room: null, error: "That room code doesn’t exist yet." };
+  const updatedUser = { ...user, activeRoomCode: room.code };
+  saveActiveUser(updatedUser);
+  notify();
+  return { room, user: updatedUser, error: "" };
+}
+
+export async function joinRoomAsync(user, roomCode) {
+  const room = await fetchRoomFromCloud(roomCode);
   if (!room) return { room: null, error: "That room code doesn’t exist yet." };
   const updatedUser = { ...user, activeRoomCode: room.code };
   saveActiveUser(updatedUser);
@@ -83,10 +192,201 @@ export function leaveRoom(user) {
 
 export function saveSession(session) {
   const sessions = read(SESSIONS_KEY);
-  sessions.unshift(session);
+  const existingIdx = sessions.findIndex((s) => s.id === session.id);
+  if (existingIdx >= 0) {
+    sessions[existingIdx] = { ...sessions[existingIdx], ...session };
+  } else {
+    sessions.unshift(session);
+  }
   write(SESSIONS_KEY, sessions);
   notify();
   return session;
+}
+
+export async function syncSessionToCloud(session, audioBlob = null) {
+  if (!isSupabaseConfigured()) return session;
+
+  let audioPath = session.audioPath || null;
+  let audioUrl = session.audioUrl || null;
+
+  if (audioBlob) {
+    const ext = audioBlob.type?.includes("mp3") || audioBlob.name?.endsWith(".mp3") ? "mp3" : "webm";
+    const filePath = `${session.roomCode || "private"}/${session.id}.${ext}`;
+    const { error: uploadErr } = await supabase.storage
+      .from("ora-audio")
+      .upload(filePath, audioBlob, { upsert: true, contentType: audioBlob.type || "audio/webm" });
+
+    if (!uploadErr) {
+      audioPath = filePath;
+      const { data: urlData } = supabase.storage.from("ora-audio").getPublicUrl(filePath);
+      audioUrl = urlData?.publicUrl || null;
+    } else {
+      console.warn("Supabase audio upload failed:", uploadErr.message);
+    }
+  }
+
+  const row = {
+    id: session.id,
+    room_code: session.roomCode || null,
+    user_id: session.userId,
+    user_name: session.userName || "Speaker",
+    user_role: session.userRole || "participant",
+    topic: session.topic || session.name || "Speech Practice",
+    topic_index: Number(session.topicIndex || 0),
+    audio_path: audioPath,
+    audio_url: audioUrl,
+    duration: Number(session.duration || 0),
+    transcript: session.transcript || "",
+    language: session.language || "en",
+    words: Number(session.report?.words || session.words || 0),
+    wpm: Number(session.report?.wpm || session.wpm || 0),
+    fillers: Number(session.report?.fillers || session.fillers || 0),
+    pause_count: Number(session.pauseCount || session.report?.pauseCount || 0),
+    features: session.features || {},
+    report: session.report || {},
+    ai_evaluation: session.aiEvaluation || session.report?.evaluation || {},
+    teacher_grade: session.teacherGrade || null,
+    teacher_remark: session.teacherRemark || null,
+    ai_remark: session.aiRemark || null,
+    graded_by: session.gradedBy || null,
+    graded_at: session.gradedAt || null,
+    created_at: session.createdAt || new Date().toISOString(),
+  };
+
+  const { error } = await supabase.from("sessions").upsert(row);
+  if (error) {
+    console.warn("Supabase session upsert failed:", error.message);
+  }
+
+  return saveSession({ ...session, audioPath, audioUrl });
+}
+
+function mapCloudSession(d) {
+  return {
+    id: d.id,
+    roomCode: d.room_code,
+    userId: d.user_id,
+    userName: d.user_name,
+    userRole: d.user_role,
+    topic: d.topic,
+    name: d.topic,
+    topicIndex: d.topic_index,
+    audioPath: d.audio_path,
+    audioUrl: d.audio_url,
+    duration: Number(d.duration || 0),
+    transcript: d.transcript || "",
+    language: d.language || "en",
+    words: d.words,
+    wpm: d.wpm,
+    fillers: d.fillers,
+    pauseCount: d.pause_count,
+    features: d.features || {},
+    report: d.report || {},
+    aiEvaluation: d.ai_evaluation || d.report?.evaluation || {},
+    teacherGrade: d.teacher_grade || null,
+    teacherRemark: d.teacher_remark || "",
+    aiRemark: d.ai_remark || "",
+    gradedBy: d.graded_by || null,
+    gradedAt: d.graded_at || null,
+    createdAt: d.created_at,
+  };
+}
+
+export async function fetchSessionsFromCloud({ roomCode = null } = {}) {
+  if (!isSupabaseConfigured()) {
+    return roomCode ? getRoomSessions(roomCode) : read(SESSIONS_KEY);
+  }
+
+  let query = supabase.from("sessions").select("*").order("created_at", { ascending: false });
+  if (roomCode) {
+    query = query.eq("room_code", roomCode.toUpperCase());
+  }
+
+  const { data, error } = await query;
+  if (error || !data) {
+    return roomCode ? getRoomSessions(roomCode) : read(SESSIONS_KEY);
+  }
+
+  return data.map(mapCloudSession);
+}
+
+export async function saveTeacherGradeToCloud(sessionId, { teacherGrade, teacherRemark, gradedBy }) {
+  const gradedAt = new Date().toISOString();
+  const sessions = read(SESSIONS_KEY);
+  const idx = sessions.findIndex((s) => s.id === sessionId);
+  if (idx >= 0) {
+    sessions[idx] = {
+      ...sessions[idx],
+      teacherGrade,
+      teacherRemark,
+      gradedBy,
+      gradedAt,
+    };
+    write(SESSIONS_KEY, sessions);
+    notify();
+  }
+
+  if (isSupabaseConfigured()) {
+    const { error } = await supabase
+      .from("sessions")
+      .update({
+        teacher_grade: teacherGrade,
+        teacher_remark: teacherRemark,
+        graded_by: gradedBy,
+        graded_at: gradedAt,
+      })
+      .eq("id", sessionId);
+
+    if (error) console.warn("Supabase grade update failed:", error.message);
+  }
+}
+
+export function getLocalTeacherModel(teacherId) {
+  const models = read(TEACHER_MODEL_KEY, "{}");
+  return models[teacherId] || null;
+}
+
+export function saveLocalTeacherModel(teacherId, model) {
+  const models = read(TEACHER_MODEL_KEY, "{}");
+  models[teacherId] = model;
+  write(TEACHER_MODEL_KEY, models);
+}
+
+export async function saveTeacherModelToCloud(teacherId, model) {
+  saveLocalTeacherModel(teacherId, model);
+  if (!isSupabaseConfigured()) return model;
+
+  const { error } = await supabase.from("teacher_models").upsert({
+    teacher_id: teacherId,
+    sample_count: model.sampleCount || 0,
+    mae_total: model.maeTotal ?? null,
+    weights: model.weights || {},
+    updated_at: model.updatedAt || new Date().toISOString(),
+  });
+  if (error) console.warn("Supabase teacher_model save failed:", error.message);
+  return model;
+}
+
+export async function fetchTeacherModelFromCloud(teacherId) {
+  if (!isSupabaseConfigured()) return getLocalTeacherModel(teacherId);
+
+  const { data, error } = await supabase
+    .from("teacher_models")
+    .select("*")
+    .eq("teacher_id", teacherId)
+    .maybeSingle();
+
+  if (error || !data) return getLocalTeacherModel(teacherId);
+
+  const model = {
+    sampleCount: data.sample_count || 0,
+    maeTotal: data.mae_total,
+    weights: data.weights || {},
+    ready: (data.sample_count || 0) >= 5,
+    updatedAt: data.updated_at,
+  };
+  saveLocalTeacherModel(teacherId, model);
+  return model;
 }
 
 export function getUserSessions(userId) {
@@ -102,6 +402,10 @@ export function deleteSession(sessionId) {
   const session = sessions.find((item) => item.id === sessionId) || null;
   write(SESSIONS_KEY, sessions.filter((item) => item.id !== sessionId));
   notify();
+
+  if (isSupabaseConfigured()) {
+    supabase.from("sessions").delete().eq("id", sessionId).then(() => {});
+  }
   return session;
 }
 
@@ -111,8 +415,21 @@ export function subscribeToStore(onUpdate) {
   };
   window.addEventListener("storage", onStorage);
   window.addEventListener(UPDATE_EVENT, onUpdate);
+
+  let channel = null;
+  if (isSupabaseConfigured()) {
+    channel = supabase
+      .channel("ora-realtime-sessions")
+      .on("postgres_changes", { event: "*", schema: "public", table: "sessions" }, () => onUpdate())
+      .on("postgres_changes", { event: "*", schema: "public", table: "rooms" }, () => onUpdate())
+      .subscribe();
+  }
+
   return () => {
     window.removeEventListener("storage", onStorage);
     window.removeEventListener(UPDATE_EVENT, onUpdate);
+    if (channel) {
+      supabase.removeChannel(channel);
+    }
   };
 }

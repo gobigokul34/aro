@@ -3138,3 +3138,335 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
   }
 }
 
+/* ============================================================
+   WASM, TEACHER ASL CALIBRATION & N x M MATRIX STYLES
+   ============================================================ */
+.room-topics-editor {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+  align-items: center;
+}
+
+.room-topics-editor input {
+  flex: 1 1 240px;
+  padding: 0.55rem 0.75rem;
+  border: 2px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 0.8rem;
+}
+
+.room-topic-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.65rem 1rem;
+  border-bottom: 2px solid var(--ink);
+  background: rgba(16, 15, 13, 0.04);
+}
+
+.room-topic-pills .pill-label {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  color: var(--ink);
+  opacity: 0.75;
+}
+
+.teacher-status-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.85rem 1.15rem;
+  margin-bottom: 1rem;
+  border: 2px solid var(--ink);
+  background: var(--paper);
+}
+
+.teacher-status-left,
+.teacher-room-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.ml-status-badge,
+.cloud-status-badge,
+.grade-toast-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.7rem;
+  border: 1.5px solid var(--ink);
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  background: #fff;
+}
+
+.ml-status-badge.is-calibrated,
+.cloud-status-badge.is-online {
+  background: var(--acid);
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.grade-toast-pill {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.teacher-room-filter label {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.teacher-room-filter select {
+  padding: 0.4rem 0.7rem;
+  border: 2px solid var(--ink);
+  background: #fff;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+}
+
+.teacher-grade-panel {
+  margin: 1rem 0;
+  padding: 1rem 1.15rem;
+  border: 2px solid var(--ink);
+  background: rgba(201, 255, 47, 0.14);
+}
+
+.teacher-grade-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.85rem;
+}
+
+.teacher-grade-head strong {
+  font-family: var(--mono);
+  font-size: 1.15rem;
+}
+
+.teacher-sliders-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 0.9rem;
+}
+
+.teacher-pillar-input {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.55rem 0.65rem;
+  border: 1.5px solid var(--ink);
+  background: var(--paper);
+}
+
+.teacher-pillar-input span {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+}
+
+.teacher-pillar-input input[type="range"] {
+  accent-color: var(--ink);
+  width: 100%;
+}
+
+.teacher-pillar-input b {
+  font-family: var(--mono);
+  font-size: 0.82rem;
+}
+
+.teacher-remark-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.teacher-remark-row input {
+  flex: 1 1 260px;
+  padding: 0.6rem 0.8rem;
+  border: 2px solid var(--ink);
+  background: #fff;
+  font-family: var(--sans);
+  font-size: 0.9rem;
+}
+
+.nxm-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 1.25rem;
+  margin-top: 1.25rem;
+}
+
+.nxm-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  padding: 1.25rem;
+  border: 2px solid var(--ink);
+  background: var(--paper);
+}
+
+.nxm-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.nxm-card-head h4 {
+  margin: 0.2rem 0 0;
+  font-size: 1.15rem;
+  letter-spacing: -0.01em;
+}
+
+.nxm-score-badge,
+.nxm-growth-badge {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  padding: 0.45rem 0.7rem;
+  border: 2px solid var(--ink);
+  background: #fff;
+  font-family: var(--mono);
+}
+
+.nxm-growth-badge.is-up {
+  background: var(--acid);
+}
+
+.nxm-growth-badge.is-down {
+  background: #ffd6cc;
+}
+
+.nxm-score-badge strong,
+.nxm-growth-badge strong {
+  font-size: 1.05rem;
+}
+
+.nxm-score-badge small,
+.nxm-growth-badge small {
+  font-size: 0.65rem;
+  opacity: 0.8;
+}
+
+.nxm-meta-row {
+  display: flex;
+  gap: 1rem;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  opacity: 0.85;
+}
+
+.nxm-meta-row span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.nxm-ai-remark {
+  padding: 0.75rem 0.9rem;
+  border-left: 4px solid var(--ink);
+  background: rgba(16, 15, 13, 0.05);
+}
+
+.nxm-ai-remark span {
+  display: block;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  margin-bottom: 0.3rem;
+}
+
+.nxm-ai-remark p {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.nxm-mini-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.nxm-mini-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.65rem;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  font-size: 0.82rem;
+}
+
+.nxm-student-name {
+  font-weight: 700;
+}
+
+.nxm-student-meta {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  opacity: 0.8;
+}
+
+.nxm-jump-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.3rem 0.55rem;
+  border: 1.5px solid var(--ink);
+  background: var(--acid);
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.nxm-timeline-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.nxm-timeline-node {
+  flex: 1 1 110px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.5rem 0.65rem;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  font-family: var(--mono);
+}
+
+.nxm-timeline-node small {
+  font-size: 0.66rem;
+  opacity: 0.75;
+  text-transform: uppercase;
+}
+
+.nxm-timeline-node b {
+  font-size: 0.95rem;
+}
+
+.nxm-timeline-node span {
+  font-size: 0.68rem;
+  opacity: 0.8;
+}
+
+
