@@ -71,16 +71,33 @@ export default function useRecorder({ metadata = {}, onComplete } = {}) {
       return session;
     } catch (requestError) {
       console.error(requestError);
-      setError("We couldn’t reach the analysis service. Your audio is safe in the player below—try sending it again when the service is online.");
+      const msg = requestError?.message ? ` (${requestError.message})` : "";
+      setError(`Speech analysis failed${msg}. Your audio is safe in the player below—try again or upload a shorter clip.`);
       return null;
     } finally {
       setIsAnalyzing(false);
     }
   };
 
+  const getSupportedMimeType = () => {
+    if (typeof window === "undefined" || !window.MediaRecorder?.isTypeSupported) return "";
+    const candidates = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/mp4",
+      "audio/ogg;codecs=opus",
+    ];
+    return candidates.find((type) => window.MediaRecorder.isTypeSupported(type)) || "";
+  };
+
   const startRecording = async () => {
+    if (typeof window !== "undefined" && !window.isSecureContext) {
+      setError("Microphone access requires HTTPS or http://localhost. Open this app over HTTPS/localhost, or use 'Bring a recording' to upload an audio file.");
+      return;
+    }
+
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-      setError("Audio capture is not available in this browser. Try uploading an audio file instead.");
+      setError("Microphone capture is unavailable in this browser/webview. Open the site directly in Chrome, Edge, or Safari, or use 'Bring a recording' to upload an audio file.");
       return;
     }
 
@@ -94,10 +111,23 @@ export default function useRecorder({ metadata = {}, onComplete } = {}) {
       totalPausedMs.current = 0;
       pausedAt.current = 0;
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true },
+        });
+      } catch (constraintErr) {
+        if (constraintErr?.name === "OverconstrainedError") {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } else {
+          throw constraintErr;
+        }
+      }
+
       streamRef.current = stream;
       setAudioStream(stream);
-      const recorder = new MediaRecorder(stream);
+      const mimeType = getSupportedMimeType();
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       mediaRecorder.current = recorder;
       chunks.current = [];
       startedAt.current = Date.now();
@@ -117,7 +147,7 @@ export default function useRecorder({ metadata = {}, onComplete } = {}) {
           totalPausedMs.current += Date.now() - pausedAt.current;
           pausedAt.current = 0;
         }
-        const blob = new Blob(chunks.current, { type: recorder.mimeType || "audio/webm" });
+        const blob = new Blob(chunks.current, { type: recorder.mimeType || mimeType || "audio/webm" });
         const url = URL.createObjectURL(blob);
         setPreviewUrl(url);
         const recordedDuration = Math.max(1, (Date.now() - startedAt.current - totalPausedMs.current) / 1000);
@@ -130,9 +160,18 @@ export default function useRecorder({ metadata = {}, onComplete } = {}) {
       recorder.start(250);
       setRecording(true);
     } catch (recordingError) {
-      console.error(recordingError);
+      console.error("Microphone start error:", recordingError);
       setAudioStream(null);
-      setError("Microphone permission was not granted. You can still upload a clip for feedback.");
+      const errName = recordingError?.name || "";
+      if (errName === "NotFoundError" || errName === "DevicesNotFoundError") {
+        setError("No microphone device was detected. Connect a microphone (check OS Sound input) or use 'Bring a recording' to upload audio.");
+      } else if (errName === "NotReadableError" || errName === "TrackStartError") {
+        setError("Your microphone is busy or blocked by Windows/another app. Close other voice apps or enable OS Microphone privacy access.");
+      } else if (errName === "NotAllowedError" || errName === "PermissionDeniedError" || errName === "SecurityError") {
+        setError("Microphone permission is blocked. Click the site icon in your browser address bar to allow Microphone access (and avoid embedded preview panes), then try again.");
+      } else {
+        setError(`Could not access microphone (${recordingError?.message || errName || "unknown error"}). You can still upload an audio file.`);
+      }
     }
   };
 
