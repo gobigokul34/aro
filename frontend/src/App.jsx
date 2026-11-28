@@ -39,6 +39,7 @@ import {
 import useRecorder from "./hooks/useRecorder";
 import { formatDuration } from "./utils/analytics";
 import { buildReport } from "./utils/report";
+import { extractAmplitudeEnvelope, generateSyntheticEnvelope } from "./utils/amplitudeEnvelope";
 import { deleteAudioBlob, getAudioBlob, saveAudioBlob } from "./utils/audioStore";
 import AudioPlayer from "./components/AudioPlayer";
 import { groupSimilarTakes, calculateTrend, generateTopicComparisonReport } from "./utils/trends";
