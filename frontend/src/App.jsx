@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { gsap } from "gsap";
 import {
@@ -3646,6 +3646,37 @@ function Footer() {
   );
 }
 
+class AppErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div style={{ padding: "2rem", fontFamily: "monospace", maxWidth: 680, margin: "4rem auto", border: "2px solid #100f0d", background: "#f4f1ea", color: "#100f0d" }}>
+          <h2 style={{ marginTop: 0 }}>ORA encountered a rendering error</h2>
+          <p>{this.state.error?.message || String(this.state.error)}</p>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ error: null });
+              this.props.onReset?.();
+            }}
+            style={{ padding: "0.6rem 1rem", border: "2px solid #100f0d", background: "#c9ff2f", fontWeight: 700, cursor: "pointer" }}
+          >
+            Reset Session &amp; Return
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [user, setUser] = useState(() => getActiveUser());
@@ -3657,26 +3688,28 @@ function App() {
   if (!user) return <LoginScreen onLogin={login} />;
 
   return (
-    <div className="app-shell">
-      <Header open={menuOpen} onToggle={() => setMenuOpen((value) => !value)} onStudio={goStudio} user={user} onLogout={logout} />
-      <main>
-        <Hero onStudio={goStudio} />
-        <Ticker />
-        <Manifesto />
-        
-        {user.role === "analyst" ? (
-          <AnalystDashboard user={user} />
-        ) : (
-          <>
-            <Studio user={user} onUserChange={updateUser} />
-            <PracticeCards />
-          </>
-        )}
-        
-        <Archive user={user} />
-      </main>
-      <Footer />
-    </div>
+    <AppErrorBoundary onReset={logout}>
+      <div className="app-shell">
+        <Header open={menuOpen} onToggle={() => setMenuOpen((value) => !value)} onStudio={goStudio} user={user} onLogout={logout} />
+        <main>
+          <Hero onStudio={goStudio} />
+          <Ticker />
+          <Manifesto />
+          
+          {user.role === "analyst" ? (
+            <AnalystDashboard user={user} />
+          ) : (
+            <>
+              <Studio user={user} onUserChange={updateUser} />
+              <PracticeCards />
+            </>
+          )}
+          
+          <Archive user={user} />
+        </main>
+        <Footer />
+      </div>
+    </AppErrorBoundary>
   );
 }
 

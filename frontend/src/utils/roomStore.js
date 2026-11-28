@@ -8,7 +8,9 @@ const UPDATE_EVENT = "ora-data-update";
 
 const read = (key, fallback = "[]") => {
   try {
-    return JSON.parse(localStorage.getItem(key) || fallback);
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : JSON.parse(fallback);
+    return parsed ?? JSON.parse(fallback);
   } catch {
     return JSON.parse(fallback);
   }
@@ -418,11 +420,17 @@ export function subscribeToStore(onUpdate) {
 
   let channel = null;
   if (isSupabaseConfigured()) {
-    channel = supabase
-      .channel("ora-realtime-sessions")
-      .on("postgres_changes", { event: "*", schema: "public", table: "sessions" }, () => onUpdate())
-      .on("postgres_changes", { event: "*", schema: "public", table: "rooms" }, () => onUpdate())
-      .subscribe();
+    try {
+      const channelName = `ora-realtime-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      channel = supabase
+        .channel(channelName)
+        .on("postgres_changes", { event: "*", schema: "public", table: "sessions" }, () => onUpdate())
+        .on("postgres_changes", { event: "*", schema: "public", table: "rooms" }, () => onUpdate())
+        .subscribe();
+    } catch (err) {
+      console.warn("Supabase realtime subscription failed:", err);
+      channel = null;
+    }
   }
 
   return () => {
