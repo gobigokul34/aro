@@ -115,12 +115,24 @@ export function groupSimilarTakes(sessions) {
   return groups;
 }
 
+function resolveEvaluation(obj, report) {
+  return obj?.teacherGrade || obj?.aiEvaluation || report?.evaluation || {
+    total: 40,
+    pronunciation: 8,
+    vocabulary: 8,
+    grammar: 8,
+    fluency: 8,
+    coherence: 8,
+  };
+}
+
 // Safe metric extractor resolving top-level and nested report properties
 export function getSessionMetric(obj, path) {
   if (!obj) return 0;
   const report = obj.report || buildReport(obj);
+  const evaluation = resolveEvaluation(obj, report);
 
-  const words = report.words || (obj.transcript ? obj.transcript.trim().split(/\s+/).filter(Boolean).length : 0);
+  const words = obj.words ?? report.words ?? (obj.transcript ? obj.transcript.trim().split(/\s+/).filter(Boolean).length : 0);
   let duration = Math.round(obj.duration || report.duration || 0);
   if (duration <= 0 && words > 0) {
     duration = Math.max(8, Math.round(words / 2.3));
@@ -130,10 +142,11 @@ export function getSessionMetric(obj, path) {
     case "score":
     case "report.evaluation.total":
     case "evaluation.total":
-      return report.evaluation?.total || 40;
+      return evaluation.total ?? 40;
 
     case "wpm":
     case "report.wpm":
+      if (obj.wpm && obj.wpm > 0) return Math.round(obj.wpm);
       if (report.wpm && report.wpm > 0) return Math.round(report.wpm);
       if (duration > 0 && words > 0) {
         return Math.round(words / (duration / 60));
@@ -150,23 +163,23 @@ export function getSessionMetric(obj, path) {
 
     case "pronunciation":
     case "report.evaluation.pronunciation":
-      return report.evaluation?.pronunciation || 8;
+      return evaluation.pronunciation ?? 8;
 
     case "vocabulary":
     case "report.evaluation.vocabulary":
-      return report.evaluation?.vocabulary || 8;
+      return evaluation.vocabulary ?? 8;
 
     case "grammar":
     case "report.evaluation.grammar":
-      return report.evaluation?.grammar || 8;
+      return evaluation.grammar ?? 8;
 
     case "fluency":
     case "report.evaluation.fluency":
-      return report.evaluation?.fluency || 8;
+      return evaluation.fluency ?? 8;
 
     case "coherence":
     case "report.evaluation.coherence":
-      return report.evaluation?.coherence || 8;
+      return evaluation.coherence ?? 8;
 
     default:
       const val = path
@@ -190,8 +203,8 @@ export function generateTopicComparisonReport(group) {
   const baseReport = baseline.report || buildReport(baseline);
   const lateReport = latest.report || buildReport(latest);
 
-  const baseEval = baseReport.evaluation || { total: 40, pronunciation: 8, vocabulary: 8, grammar: 8, fluency: 8, coherence: 8 };
-  const lateEval = lateReport.evaluation || { total: 40, pronunciation: 8, vocabulary: 8, grammar: 8, fluency: 8, coherence: 8 };
+  const baseEval = resolveEvaluation(baseline, baseReport);
+  const lateEval = resolveEvaluation(latest, lateReport);
 
   const baseWpm = getSessionMetric(baseline, "wpm");
   const lateWpm = getSessionMetric(latest, "wpm");
@@ -278,7 +291,7 @@ export function generateTopicComparisonReport(group) {
   // Comparison Matrix for all takes
   const matrix = sorted.map((take, idx) => {
     const rep = take.report || buildReport(take);
-    const ev = rep.evaluation || { total: 40, pronunciation: 8, vocabulary: 8, grammar: 8, fluency: 8, coherence: 8 };
+    const ev = resolveEvaluation(take, rep);
     return {
       takeNumber: idx + 1,
       takeId: take.id,
@@ -288,7 +301,7 @@ export function generateTopicComparisonReport(group) {
       wpm: getSessionMetric(take, "wpm"),
       duration: getSessionMetric(take, "duration"),
       words: getSessionMetric(take, "words"),
-      fillers: rep.fillers || 0,
+      fillers: take.fillers ?? rep.fillers ?? 0,
       pronunciation: ev.pronunciation || 8,
       vocabulary: ev.vocabulary || 8,
       grammar: ev.grammar || 8,

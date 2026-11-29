@@ -206,14 +206,17 @@ export function saveSession(session) {
 }
 
 export async function syncSessionToCloud(session, audioBlob = null) {
-  if (!isSupabaseConfigured()) return session;
+  // Zero-waste rule: only sync participant takes submitted to an active room
+  if (!isSupabaseConfigured() || session?.userRole !== "participant" || !session?.roomCode) {
+    return session;
+  }
 
   let audioPath = session.audioPath || null;
   let audioUrl = session.audioUrl || null;
 
   if (audioBlob) {
     const ext = audioBlob.type?.includes("mp3") || audioBlob.name?.endsWith(".mp3") ? "mp3" : "webm";
-    const filePath = `${session.roomCode || "private"}/${session.id}.${ext}`;
+    const filePath = `${session.roomCode}/${session.id}.${ext}`;
     const { error: uploadErr } = await supabase.storage
       .from("ora-audio")
       .upload(filePath, audioBlob, { upsert: true, contentType: audioBlob.type || "audio/webm" });
@@ -343,6 +346,45 @@ export async function saveTeacherGradeToCloud(sessionId, { teacherGrade, teacher
   }
 }
 
+export async function updateSessionTranscriptInCloud(sessionId, updates) {
+  const sessions = read(SESSIONS_KEY);
+  const idx = sessions.findIndex((s) => s.id === sessionId);
+  const mergedLocal = idx >= 0 ? { ...sessions[idx], ...updates } : { id: sessionId, ...updates };
+
+  if (idx >= 0) {
+    sessions[idx] = mergedLocal;
+  } else {
+    sessions.unshift(mergedLocal);
+  }
+  write(SESSIONS_KEY, sessions);
+  notify();
+
+  if (isSupabaseConfigured() && mergedLocal.roomCode) {
+    const cloudPatch = {
+      transcript: updates.transcript ?? "",
+      language: updates.language ?? "en",
+    };
+    if (updates.words !== undefined) cloudPatch.words = Number(updates.words);
+    if (updates.wpm !== undefined) cloudPatch.wpm = Number(updates.wpm);
+    if (updates.fillers !== undefined) cloudPatch.fillers = Number(updates.fillers);
+    if (updates.duration !== undefined) cloudPatch.duration = Number(updates.duration);
+    if (updates.pauseCount !== undefined) cloudPatch.pause_count = Number(updates.pauseCount);
+    if (updates.features !== undefined) cloudPatch.features = updates.features;
+    if (updates.report !== undefined) cloudPatch.report = updates.report;
+    if (updates.aiEvaluation !== undefined) cloudPatch.ai_evaluation = updates.aiEvaluation;
+    if (updates.aiRemark !== undefined) cloudPatch.ai_remark = updates.aiRemark;
+
+    const { error } = await supabase
+      .from("sessions")
+      .update(cloudPatch)
+      .eq("id", sessionId);
+
+    if (error) console.warn("Supabase transcript update failed:", error.message);
+  }
+
+  return mergedLocal;
+}
+
 export function getLocalTeacherModel(teacherId) {
   const models = read(TEACHER_MODEL_KEY, "{}");
   return models[teacherId] || null;
@@ -399,14 +441,22 @@ export function getRoomSessions(roomCode) {
   return read(SESSIONS_KEY).filter((session) => session.roomCode === roomCode);
 }
 
-export function deleteSession(sessionId) {
+export function deleteLocalSession(sessionId) {
   const sessions = read(SESSIONS_KEY);
   const session = sessions.find((item) => item.id === sessionId) || null;
   write(SESSIONS_KEY, sessions.filter((item) => item.id !== sessionId));
   notify();
+  return session;
+}
+
+export function deleteSession(sessionId) {
+  const session = deleteLocalSession(sessionId);
 
   if (isSupabaseConfigured()) {
     supabase.from("sessions").delete().eq("id", sessionId).then(() => {});
+    if (session?.audioPath) {
+      supabase.storage.from("ora-audio").remove([session.audioPath]).then(() => {});
+    }
   }
   return session;
 }

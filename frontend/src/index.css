@@ -3469,4 +3469,18 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
   opacity: 0.8;
 }
 
+.owner-whisper-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin-top: 0.75rem;
+}
+
+.owner-whisper-note {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  opacity: 0.85;
+}
+
 

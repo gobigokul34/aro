@@ -57,11 +57,12 @@ export default function useRecorder({ metadata = {}, onComplete } = {}) {
 
     try {
       const result = await uploadAudio(audio, { ...metadataRef.current, pauseCount: pauses });
+      const effectivePauses = pauses > 0 ? pauses : (Number(result.pauseCountFromChunks) || 0);
       const session = {
         transcript: result.transcript || "",
         language: result.language || "Detected automatically",
         duration: knownDuration || Number(result.duration) || 0,
-        pauseCount: pauses,
+        pauseCount: effectivePauses,
       };
 
       setTranscript(session.transcript);
@@ -71,6 +72,20 @@ export default function useRecorder({ metadata = {}, onComplete } = {}) {
       return session;
     } catch (requestError) {
       console.error(requestError);
+      if (metadataRef.current?.roomCode) {
+        // Fallback for weak phones inside a Room: submit audio so Room Owner's Whisper can transcribe it
+        const fallbackSession = {
+          transcript: "",
+          language: "en",
+          duration: knownDuration || 0,
+          pauseCount: pauses,
+          needsOwnerTranscript: true,
+        };
+        setDuration(fallbackSession.duration);
+        await completeRef.current?.({ ...fallbackSession, audio });
+        setError("Local Wasm failed on this device, so your audio was sent to your Room Owner to transcribe.");
+        return fallbackSession;
+      }
       const msg = requestError?.message ? ` (${requestError.message})` : "";
       setError(`Speech analysis failed${msg}. Your audio is safe in the player below—try again or upload a shorter clip.`);
       return null;
@@ -127,7 +142,15 @@ export default function useRecorder({ metadata = {}, onComplete } = {}) {
       streamRef.current = stream;
       setAudioStream(stream);
       const mimeType = getSupportedMimeType();
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      let recorder;
+      try {
+        const opts = mimeType
+          ? { mimeType, audioBitsPerSecond: 32000 }
+          : { audioBitsPerSecond: 32000 };
+        recorder = new MediaRecorder(stream, opts);
+      } catch {
+        recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      }
       mediaRecorder.current = recorder;
       chunks.current = [];
       startedAt.current = Date.now();

@@ -69,8 +69,10 @@ import {
   saveSession,
   subscribeToStore,
   deleteSession,
+  deleteLocalSession,
   updateRoomTopics,
   syncSessionToCloud,
+  updateSessionTranscriptInCloud,
   fetchSessionsFromCloud,
   fetchAllRoomsFromCloud,
   saveTeacherGradeToCloud,
@@ -78,6 +80,7 @@ import {
   fetchTeacherModelFromCloud,
   getLocalTeacherModel,
 } from "./utils/roomStore";
+import { transcribeInBrowser } from "./utils/wasmWhisper";
 
 const jumpTo = (id) => {
   let target = document.getElementById(id);
@@ -1046,21 +1049,132 @@ function RoomControl({ user, room, roomSessions, onRoomChange, onUserChange }) {
   </div>;
 }
 
-function RoomInbox({ room, sessions }) {
-  const [selected, setSelected] = useState(null);
+async function retranscribeSessionWithOwnerWhisper(session, teacherModel = null, onStatus = null) {
+  if (!session) throw new Error("No session selected.");
+
+  onStatus?.("Fetching speaker audio...");
+  let audioBlob = null;
+  if (session.audioKey) {
+    audioBlob = await getAudioBlob(session.audioKey).catch(() => null);
+  }
+  if (!audioBlob && session.audioUrl) {
+    const res = await fetch(session.audioUrl);
+    if (!res.ok) throw new Error("Could not download audio from room storage.");
+    audioBlob = await res.blob();
+  }
+  if (!audioBlob) {
+    throw new Error("No playable audio found for this take.");
+  }
+
+  const wasmResult = await transcribeInBrowser(audioBlob, {
+    onProgress: (p) => {
+      if (p?.stage === "downloading" || p?.stage === "loading") {
+        onStatus?.(`Loading ${p.modelName || "Whisper"} (${p.progress || 0}%)`);
+      } else if (p?.stage === "transcribing") {
+        onStatus?.(`Transcribing with ${p.modelName || "Whisper"}...`);
+      } else if (p?.stage === "decoding") {
+        onStatus?.("Decoding audio...");
+      }
+    },
+  });
+
+  const cleanTranscript = (wasmResult.transcript || "").trim();
+  const hadTranscript = Boolean(session.transcript && session.transcript.trim());
+
+  // If the take already had frozen student stats, ONLY update the transcript so numbers stay consistent.
+  if (hadTranscript && session.report?.words > 0) {
+    return updateSessionTranscriptInCloud(session.id, {
+      transcript: cleanTranscript || session.transcript,
+      language: wasmResult.language || session.language || "en",
+    });
+  }
+
+  // Missing transcript fallback (weak phone uploaded audio-only): compute initial snapshot once
+  const finalDuration = Number(session.duration) > 0 ? Number(session.duration) : (wasmResult.duration || 15);
+  let envelope = null;
+  try {
+    envelope = await extractAmplitudeEnvelope(audioBlob, 70);
+  } catch {
+    envelope = null;
+  }
+
+  const rep = buildReport({
+    transcript: cleanTranscript,
+    duration: finalDuration,
+    language: wasmResult.language || "en",
+    pauseCount: session.pauseCount || wasmResult.pauseCountFromChunks || 0,
+    envelope,
+  });
+  rep.focus.title = (session.topic || session.name || "Speech Practice").toUpperCase();
+
+  const tempSession = {
+    ...session,
+    transcript: cleanTranscript,
+    duration: finalDuration,
+    report: rep,
+  };
+  const features = extractSpeechFeatures(tempSession);
+  const aiEvaluation = predictWithTeacherModel({ ...tempSession, features }, rep.evaluation, teacherModel);
+  rep.evaluation = aiEvaluation;
+  const aiRemark = generateStudentProgressRemark(session.userName || "Student", [tempSession]);
+
+  return updateSessionTranscriptInCloud(session.id, {
+    transcript: cleanTranscript,
+    language: wasmResult.language || "en",
+    duration: finalDuration,
+    words: rep.words,
+    wpm: rep.wpm,
+    fillers: rep.fillers,
+    pauseCount: rep.pauseCount,
+    features,
+    report: rep,
+    aiEvaluation,
+    aiRemark,
+  });
+}
+
+function RoomInbox({ room, sessions, onSessionUpdated }) {
+  const [selectedId, setSelectedId] = useState(null);
+  const selected = sessions.find((s) => s.id === selectedId) || null;
   if (!room) return null;
   return <Reveal className="room-inbox" delay={0.08}>
     <div className="inbox-heading"><span className="eyebrow"><i /> ROOM {room.code} / LEADER INBOX</span><p>Every speaker’s audio, transcript, and focused report arrives here.</p></div>
     {sessions.length === 0 ? <div className="inbox-empty">THE ROOM IS QUIET. A SPEAKER’S COMPLETED TAKE WILL ARRIVE HERE.</div> : <div className="inbox-layout">
-      <div className="inbox-list">{sessions.map((session) => <button key={session.id} className={selected?.id === session.id ? "is-selected" : ""} onClick={() => setSelected(session)}><span>{session.userName}</span><b>{session.report?.focus?.title || "Focused report"}</b><small>{new Date(session.createdAt).toLocaleDateString()} / {formatDuration(session.duration)}</small><FiChevronRight /></button>)}</div>
-      <div className="inbox-detail">{selected ? <SessionDetail session={selected} /> : <p>Select a take to hear it and review its report.</p>}</div>
+      <div className="inbox-list">{sessions.map((session) => <button key={session.id} className={selected?.id === session.id ? "is-selected" : ""} onClick={() => setSelectedId(session.id)}><span>{session.userName}</span><b>{session.report?.focus?.title || "Focused report"}</b><small>{new Date(session.createdAt).toLocaleDateString()} / {formatDuration(session.duration)}</small><FiChevronRight /></button>)}</div>
+      <div className="inbox-detail">{selected ? <SessionDetail session={selected} onSessionUpdated={onSessionUpdated} /> : <p>Select a take to hear it and review its report.</p>}</div>
     </div>}
   </Reveal>;
 }
 
-function SessionDetail({ session }) {
+function SessionDetail({ session, onSessionUpdated }) {
+  const [whisperBusy, setWhisperBusy] = useState(false);
+  const [whisperNote, setWhisperNote] = useState("");
+  const autoTriedRef = useRef(new Set());
   const report = session.report || buildReport(session);
-  const ev = report.evaluation;
+  const ev = getEffectiveEvaluation(session);
+
+  const runOwnerWhisper = useCallback(async () => {
+    setWhisperBusy(true);
+    setWhisperNote("Starting Whisper...");
+    try {
+      await retranscribeSessionWithOwnerWhisper(session, null, setWhisperNote);
+      setWhisperNote("Transcript updated with your Whisper.");
+      onSessionUpdated?.();
+    } catch (err) {
+      setWhisperNote(err?.message || "Could not transcribe audio.");
+    } finally {
+      setWhisperBusy(false);
+    }
+  }, [onSessionUpdated, session]);
+
+  useEffect(() => {
+    const missingTranscript = !session.transcript || !session.transcript.trim();
+    const hasAudio = Boolean(session.audioUrl || session.audioKey);
+    if (missingTranscript && hasAudio && !autoTriedRef.current.has(session.id) && !whisperBusy) {
+      autoTriedRef.current.add(session.id);
+      runOwnerWhisper();
+    }
+  }, [session.id, session.transcript, session.audioUrl, session.audioKey, whisperBusy, runOwnerWhisper]);
 
   return (
     <div className="session-detail">
@@ -1073,7 +1187,7 @@ function SessionDetail({ session }) {
       {ev && (
         <div className="evaluation-scorecard">
           <div className="scorecard-header">
-            <span>STANDARD CRITERIA</span>
+            <span>{session.teacherGrade ? "TEACHER GRADED CRITERIA" : "STANDARD CRITERIA"}</span>
             <strong>{ev.total} <small>/ 50</small></strong>
           </div>
           <div className="scorecard-grid">
@@ -1093,8 +1207,16 @@ function SessionDetail({ session }) {
       </div>
       <ReportGraph report={report} compact />
       <details className="transcript-details" open>
-        <summary>Read transcript ({report.words} words) <FiChevronRight /></summary>
-        <p className="detail-transcript-text">{session.transcript || "No transcript recorded for this take."}</p>
+        <summary>Read transcript ({report.words || 0} words) <FiChevronRight /></summary>
+        <p className="detail-transcript-text">{session.transcript || "No transcript recorded yet. Use your Whisper below to transcribe this audio."}</p>
+        {(session.audioUrl || session.audioKey) && (
+          <div className="owner-whisper-bar">
+            <button type="button" className="tool-action-btn" onClick={runOwnerWhisper} disabled={whisperBusy}>
+              <FiRefreshCw /> {whisperBusy ? "WHISPER RUNNING..." : "TRANSCRIBE WITH MY WHISPER"}
+            </button>
+            {whisperNote && <small className="owner-whisper-note">{whisperNote}</small>}
+          </div>
+        )}
       </details>
     </div>
   );
@@ -1107,6 +1229,7 @@ function Studio({ user, onUserChange }) {
   const [room, setRoom] = useState(() => user.role === "leader" ? getLeaderRoom(user.id) : getRoom(user.activeRoomCode));
   const [roomSessions, setRoomSessions] = useState([]);
   const [wasmStatus, setWasmStatus] = useState("");
+  const [lastSavedReport, setLastSavedReport] = useState(null);
 
   const refreshRoom = useCallback(async () => {
     const nextRoom = user.role === "leader" ? getLeaderRoom(user.id) : getRoom(user.activeRoomCode);
@@ -1137,8 +1260,20 @@ function Studio({ user, onUserChange }) {
   const persistCompletedSession = useCallback(async (take) => {
     const cleanTopic = (practiceTopic && practiceTopic.trim()) ? practiceTopic.trim() : "Speech Practice";
     const topicIdx = room?.topics?.length ? Math.max(0, room.topics.indexOf(cleanTopic)) : 0;
-    const report = buildReport(take);
+
+    let envelope = null;
+    if (take.audio) {
+      try {
+        envelope = await extractAmplitudeEnvelope(take.audio, 70);
+      } catch {
+        envelope = null;
+      }
+    }
+
+    const report = buildReport({ ...take, envelope });
     report.focus.title = cleanTopic.toUpperCase();
+
+    const isRoomSubmission = user.role === "participant" && Boolean(user.activeRoomCode);
 
     const baseSession = {
       id: `take-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -1146,16 +1281,17 @@ function Studio({ user, onUserChange }) {
       userId: user.id,
       userName: user.name,
       userRole: user.role,
-      roomCode: user.role === "participant" ? user.activeRoomCode : (room?.code || null),
+      roomCode: isRoomSubmission ? user.activeRoomCode : null,
       topic: cleanTopic,
       name: cleanTopic,
       topicIndex: topicIdx,
+      statsLocked: Boolean(take.transcript && take.transcript.trim()),
       ...take,
       report,
     };
 
     const features = extractSpeechFeatures(baseSession);
-    const teacherModel = room?.leaderId
+    const teacherModel = isRoomSubmission && room?.leaderId
       ? (await fetchTeacherModelFromCloud(room.leaderId)) || getLocalTeacherModel(room.leaderId)
       : null;
     const aiEvaluation = predictWithTeacherModel(
@@ -1179,8 +1315,14 @@ function Studio({ user, onUserChange }) {
       report,
     };
 
+    setLastSavedReport(report);
     saveSession(sessionPayload);
-    await syncSessionToCloud(sessionPayload, take.audio);
+
+    // Zero-waste rule: only upload audio & stats to Supabase when a Speaker submits to an active Room
+    if (isRoomSubmission) {
+      await syncSessionToCloud(sessionPayload, take.audio);
+    }
+
     setWasmStatus("");
     refreshRoom();
   }, [practiceTopic, refreshRoom, room, user]);
@@ -1200,7 +1342,9 @@ function Studio({ user, onUserChange }) {
     onComplete: persistCompletedSession,
   });
   const { recording, isPaused, pauseCount, audioStream, audioURL, transcript, language, duration, isAnalyzing, error, startRecording, pauseRecording, resumeRecording, stopRecording, analyzeFile } = recorder;
-  const report = buildReport({ transcript, duration, language, pauseCount });
+  const report = lastSavedReport && !recording && !isAnalyzing
+    ? lastSavedReport
+    : buildReport({ transcript, duration, language, pauseCount });
   const hasTake = Boolean(transcript);
   const status = recording ? (isPaused ? "RECORDING PAUSED" : "LISTENING LIVE") : isAnalyzing ? (wasmStatus || "WASM ANALYZING") : hasTake ? "TAKE COMPLETE" : "STUDIO READY";
   const downloadText = () => downloadFile(transcript, "ora-voice-note.txt", "text/plain;charset=utf-8");
@@ -1303,7 +1447,7 @@ function Studio({ user, onUserChange }) {
     </Reveal>
     {hasTake && <Reveal className="report-focus" delay={0.08}><div><span>YOUR NEXT FOCUS</span><h3>{report.focus.title}</h3><p>{report.focus.detail}</p><b>{report.focus.cue}</b></div><ReportGraph report={report} onSeek={(time) => setSeekTime(time)} /></Reveal>}
     <div className="coach-quote-wrap"><Reveal className="coach-quote"><span className="quote-index">A SMALL NOTE FOR YOUR NEXT TAKE</span><div><p>{hasTake ? report.focus.detail : "You don’t need to become a different kind of speaker. You only need a room where you can hear yourself."}</p><span>— ORA COACH</span></div></Reveal><Reveal className="take-stack" delay={0.1}><div className="take-card take-back"><span>PAUSE COUNT</span><b>{hasTake ? `${pauseCount} BEAT${pauseCount === 1 ? "" : "S"}` : "MAKE SPACE"}</b><small>Pauses are part of the delivery.</small></div><div className="take-card take-front"><span>YOUR LATEST</span><b>{hasTake ? "NEW VOICE NOTE" : "WAITING FOR YOU"}</b><small>{hasTake ? `${report.words} words / ${formatDuration(duration)}` : "One tap away"}</small><FiPlay /></div></Reveal></div>
-    {user.role === "leader" && <RoomInbox room={room} sessions={roomSessions} />}
+    {user.role === "leader" && <RoomInbox room={room} sessions={roomSessions} onSessionUpdated={refreshRoom} />}
   </section>;
 }
 
@@ -2555,10 +2699,11 @@ function AnalystDashboard({ user }) {
     return subscribeToStore(refresh);
   }, [refresh]);
 
-  // Auto-heal any legacy takes with 0 duration or 0 WPM in localStorage
+  // Auto-heal ONLY legacy local takes (never mutate frozen synced room stats)
   useEffect(() => {
     let repaired = false;
     sessions.forEach((s) => {
+      if (s.roomCode || s.statsLocked) return;
       const rep = s.report;
       const isZero = !s.duration || s.duration <= 0 || !rep?.wpm || rep.wpm <= 0 || !rep?.words || rep.words <= 0;
       if (isZero) {
@@ -2653,13 +2798,14 @@ function AnalystDashboard({ user }) {
           createdAt: new Date(file.lastModified || Date.now()).toISOString(),
           userId: user.id,
           userName: parsed.studentName,
-          userRole: "participant",
-          roomCode: roomFilter !== "ALL" ? roomFilter : null,
+          userRole: "analyst",
+          roomCode: null,
           topic: parsed.topic,
           name: parsed.displayName,
           transcript: finalTranscript,
           language: response.language || "en",
           duration: finalDuration,
+          statsLocked: true,
           report,
         };
 
@@ -2677,8 +2823,8 @@ function AnalystDashboard({ user }) {
           report,
         };
 
+        // Zero-waste rule: Analyst/Teacher local folder uploads stay 100% local
         saveSession(sessionObj);
-        await syncSessionToCloud(sessionObj, file);
       } catch (err) {
         console.error("Failed to process:", file.name, err);
       }
@@ -2853,10 +2999,33 @@ function AnalystDashboard({ user }) {
     window.dispatchEvent(new Event("storage"));
   };
 
+  const [whisperBusyId, setWhisperBusyId] = useState(null);
+
+  const handleOwnerTranscribe = async (session) => {
+    setWhisperBusyId(session.id);
+    setGradeToast("Running your browser Whisper on student audio...");
+    try {
+      await retranscribeSessionWithOwnerWhisper(session, teacherModel, (msg) => setGradeToast(msg));
+      setGradeToast("Transcript updated with your Whisper.");
+      await refresh();
+    } catch (err) {
+      setGradeToast(err?.message || "Could not transcribe audio.");
+    } finally {
+      setWhisperBusyId(null);
+      setTimeout(() => setGradeToast(""), 5000);
+    }
+  };
+
   const clearBatch = () => {
-    if (!window.confirm("Are you sure you want to clear all analyzed takes in this analyst workspace?")) return;
-    sessions.forEach((s) => {
-      deleteSession(s.id);
+    const localSessions = sessions.filter((s) => !s.roomCode);
+    if (localSessions.length === 0) {
+      setGradeToast("No local batch takes to clear (synced room takes are preserved in Supabase).");
+      setTimeout(() => setGradeToast(""), 4000);
+      return;
+    }
+    if (!window.confirm(`Clear ${localSessions.length} local batch take(s)? Synced student room submissions will not be affected.`)) return;
+    localSessions.forEach((s) => {
+      deleteLocalSession(s.id);
       if (s.audioKey) deleteAudioBlob(s.audioKey).catch(() => undefined);
     });
     refresh();
@@ -2868,14 +3037,14 @@ function AnalystDashboard({ user }) {
     const headers = ["Take ID", "Title", "Created At", "Duration (s)", "Words", "WPM", "Total Score (/50)", "Pronunciation", "Vocabulary", "Grammar", "Fluency", "Coherence", "Transcript"];
     const rows = sessions.map((s) => {
       const rep = s.report || buildReport(s);
-      const ev = rep.evaluation || {};
+      const ev = getEffectiveEvaluation(s) || {};
       return [
         s.id,
         `"${(rep.focus?.title || s.name || "").replace(/"/g, '""')}"`,
         s.createdAt,
         s.duration || 0,
-        rep.words || 0,
-        rep.wpm || 0,
+        s.words ?? rep.words ?? 0,
+        s.wpm ?? rep.wpm ?? 0,
         ev.total || 0,
         ev.pronunciation || 0,
         ev.vocabulary || 0,
@@ -3398,8 +3567,20 @@ function AnalystDashboard({ user }) {
 
                         {/* Transcript reader */}
                         <details className="transcript-details" open>
-                          <summary>FULL SPEECH TRANSCRIPT ({report.words} WORDS) <FiChevronRight /></summary>
-                          <p className="detail-transcript-text">{session.transcript}</p>
+                          <summary>FULL SPEECH TRANSCRIPT ({report.words || 0} WORDS) <FiChevronRight /></summary>
+                          <p className="detail-transcript-text">{session.transcript || "No transcript yet. Use your Whisper below to transcribe this recording."}</p>
+                          {(session.audioUrl || session.audioKey) && (
+                            <div className="owner-whisper-bar">
+                              <button
+                                type="button"
+                                className="tool-action-btn"
+                                onClick={() => handleOwnerTranscribe(session)}
+                                disabled={whisperBusyId === session.id}
+                              >
+                                <FiRefreshCw /> {whisperBusyId === session.id ? "WHISPER RUNNING..." : "TRANSCRIBE WITH MY WHISPER"}
+                              </button>
+                            </div>
+                          )}
                         </details>
                       </div>
                     )}
