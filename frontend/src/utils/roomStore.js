@@ -449,16 +449,50 @@ export function deleteLocalSession(sessionId) {
   return session;
 }
 
-export function deleteSession(sessionId) {
-  const session = deleteLocalSession(sessionId);
+function extractAudioPath(session) {
+  if (!session) return null;
+  if (session.audioPath) return session.audioPath;
+  if (session.audio_path) return session.audio_path;
+  const url = session.audioUrl || session.audio_url || "";
+  const marker = "/ora-audio/";
+  const idx = url.indexOf(marker);
+  if (idx >= 0) {
+    return decodeURIComponent(url.slice(idx + marker.length).split("?")[0]);
+  }
+  return null;
+}
 
-  if (isSupabaseConfigured()) {
-    supabase.from("sessions").delete().eq("id", sessionId).then(() => {});
-    if (session?.audioPath) {
-      supabase.storage.from("ora-audio").remove([session.audioPath]).then(() => {});
+export async function deleteSession(sessionId, sessionHint = null) {
+  const localSession = deleteLocalSession(sessionId);
+
+  if (!isSupabaseConfigured()) return localSession || sessionHint;
+
+  let pathToRemove = extractAudioPath(localSession) || extractAudioPath(sessionHint);
+
+  if (!pathToRemove) {
+    const { data } = await supabase
+      .from("sessions")
+      .select("audio_path, audio_url")
+      .eq("id", sessionId)
+      .maybeSingle();
+    pathToRemove = extractAudioPath(data);
+  }
+
+  if (pathToRemove) {
+    const { error: storageErr } = await supabase.storage
+      .from("ora-audio")
+      .remove([pathToRemove]);
+    if (storageErr) {
+      console.warn("Supabase storage delete failed:", storageErr.message, pathToRemove);
     }
   }
-  return session;
+
+  const { error: dbErr } = await supabase.from("sessions").delete().eq("id", sessionId);
+  if (dbErr) {
+    console.warn("Supabase session delete failed:", dbErr.message);
+  }
+
+  return localSession || sessionHint;
 }
 
 export function subscribeToStore(onUpdate) {

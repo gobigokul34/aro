@@ -93,6 +93,10 @@ drop policy if exists "Allow audio upload" on storage.objects;
 create policy "Allow audio upload" on storage.objects
   for insert with check (bucket_id = 'ora-audio');
 
+drop policy if exists "Allow audio update" on storage.objects;
+create policy "Allow audio update" on storage.objects
+  for update using (bucket_id = 'ora-audio');
+
 drop policy if exists "Allow audio delete" on storage.objects;
 create policy "Allow audio delete" on storage.objects
   for delete using (bucket_id = 'ora-audio');

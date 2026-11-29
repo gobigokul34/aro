@@ -1209,14 +1209,26 @@ function SessionDetail({ session, onSessionUpdated }) {
       <details className="transcript-details" open>
         <summary>Read transcript ({report.words || 0} words) <FiChevronRight /></summary>
         <p className="detail-transcript-text">{session.transcript || "No transcript recorded yet. Use your Whisper below to transcribe this audio."}</p>
-        {(session.audioUrl || session.audioKey) && (
           <div className="owner-whisper-bar">
-            <button type="button" className="tool-action-btn" onClick={runOwnerWhisper} disabled={whisperBusy}>
-              <FiRefreshCw /> {whisperBusy ? "WHISPER RUNNING..." : "TRANSCRIBE WITH MY WHISPER"}
+            {(session.audioUrl || session.audioKey) && (
+              <button type="button" className="tool-action-btn" onClick={runOwnerWhisper} disabled={whisperBusy}>
+                <FiRefreshCw /> {whisperBusy ? "WHISPER RUNNING..." : "TRANSCRIBE WITH MY WHISPER"}
+              </button>
+            )}
+            <button
+              type="button"
+              className="tool-action-btn is-danger"
+              onClick={async () => {
+                if (!window.confirm("Delete this speaker take and its stored audio from the room?")) return;
+                await deleteSession(session.id, session);
+                await deleteAudioBlob(session.audioKey).catch(() => undefined);
+                onSessionUpdated?.();
+              }}
+            >
+              <FiTrash2 /> DELETE TAKE
             </button>
             {whisperNote && <small className="owner-whisper-note">{whisperNote}</small>}
           </div>
-        )}
       </details>
     </div>
   );
@@ -1824,7 +1836,7 @@ function HistoryArchive({ user }) {
   const remove = async (event, session) => {
     event.stopPropagation();
     if (!window.confirm("Delete this take, its transcript, report, graph, and saved audio?")) return;
-    deleteSession(session.id);
+    await deleteSession(session.id, session);
     await deleteAudioBlob(session.audioKey).catch(() => undefined);
     if (selectedId === session.id) setSelectedId(null);
     refresh();
@@ -3569,8 +3581,8 @@ function AnalystDashboard({ user }) {
                         <details className="transcript-details" open>
                           <summary>FULL SPEECH TRANSCRIPT ({report.words || 0} WORDS) <FiChevronRight /></summary>
                           <p className="detail-transcript-text">{session.transcript || "No transcript yet. Use your Whisper below to transcribe this recording."}</p>
-                          {(session.audioUrl || session.audioKey) && (
-                            <div className="owner-whisper-bar">
+                          <div className="owner-whisper-bar">
+                            {(session.audioUrl || session.audioKey) && (
                               <button
                                 type="button"
                                 className="tool-action-btn"
@@ -3579,8 +3591,21 @@ function AnalystDashboard({ user }) {
                               >
                                 <FiRefreshCw /> {whisperBusyId === session.id ? "WHISPER RUNNING..." : "TRANSCRIBE WITH MY WHISPER"}
                               </button>
-                            </div>
-                          )}
+                            )}
+                            <button
+                              type="button"
+                              className="tool-action-btn is-danger"
+                              onClick={async () => {
+                                if (!window.confirm("Delete this take and remove its audio from Supabase storage?")) return;
+                                await deleteSession(session.id, session);
+                                await deleteAudioBlob(session.audioKey).catch(() => undefined);
+                                if (selectedTakeId === session.id) setSelectedTakeId(null);
+                                await refresh();
+                              }}
+                            >
+                              <FiTrash2 /> DELETE TAKE
+                            </button>
+                          </div>
                         </details>
                       </div>
                     )}
