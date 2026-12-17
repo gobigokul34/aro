@@ -1061,18 +1061,28 @@ function RoomControl({ user, room, roomSessions, onRoomChange, onUserChange }) {
   </div>;
 }
 
+function isUsableAudioBlob(val) {
+  return Boolean(
+    val &&
+    (val instanceof Blob || typeof val.arrayBuffer === "function") &&
+    (typeof val.size !== "number" || val.size > 0)
+  );
+}
+
 async function retranscribeSessionWithOwnerWhisper(session, teacherModel = null, onStatus = null) {
   if (!session) throw new Error("No session selected.");
 
   onStatus?.("Fetching speaker audio...");
-  let audioBlob = null;
-  if (session.audioKey) {
-    audioBlob = await getAudioBlob(session.audioKey).catch(() => null);
+  let audioBlob = isUsableAudioBlob(session.audio) ? session.audio : null;
+  if (!audioBlob && session.audioKey) {
+    const stored = await getAudioBlob(session.audioKey).catch(() => null);
+    if (isUsableAudioBlob(stored)) audioBlob = stored;
   }
   if (!audioBlob && session.audioUrl) {
     const res = await fetch(session.audioUrl);
     if (!res.ok) throw new Error("Could not download audio from room storage.");
-    audioBlob = await res.blob();
+    const fetched = await res.blob();
+    if (isUsableAudioBlob(fetched)) audioBlob = fetched;
   }
   if (!audioBlob) {
     throw new Error("No playable audio found for this take.");
@@ -1225,6 +1235,10 @@ function SessionDetail({ session, onSessionUpdated }) {
           await runDeepAccentScanForSession(target, onProgress);
           onSessionUpdated?.();
         }}
+        onAccentConfigChange={async (target, cfg) => {
+          await updateSessionAccentScoring(target, cfg);
+          onSessionUpdated?.();
+        }}
       />
       <details className="transcript-details" open>
         <summary>Read transcript ({report.words || 0} words) <FiChevronRight /></summary>
@@ -1254,40 +1268,95 @@ function SessionDetail({ session, onSessionUpdated }) {
   );
 }
 
+async function updateSessionAccentScoring(session, { accentOverride = null, scoringMode = "native-fair", targetAccentId = null } = {}) {
+  if (!session) return null;
+  const prosody = session.prosody || session.report?.prosody || null;
+  const baseAccent = session.accentAnalysis || buildTier1AccentProfile(session.transcript || "", prosody);
+  const nextAccentAnalysis = {
+    ...baseAccent,
+    scoringMode,
+    targetAccentId,
+  };
+
+  const rebuilt = buildReport({
+    transcript: session.transcript || "",
+    duration: session.duration || session.report?.duration || 0,
+    language: session.language || "en",
+    pauseCount: session.pauseCount || session.report?.pauseCount || 0,
+    envelope: session.report?.envelopePoints || null,
+    prosody,
+    accentAnalysis: nextAccentAnalysis,
+    topic: session.topic || session.name || "",
+    accentOverride,
+    scoringMode,
+    targetAccentId,
+  });
+  rebuilt.focus.title = (session.report?.focus?.title || session.topic || session.name || "Take").toUpperCase();
+  rebuilt.accentAnalysis = nextAccentAnalysis;
+
+  const updatedSession = {
+    ...session,
+    accentOverride,
+    scoringMode,
+    targetAccentId,
+    accentAnalysis: nextAccentAnalysis,
+    aiEvaluation: rebuilt.evaluation,
+    report: rebuilt,
+  };
+
+  saveSession(updatedSession);
+  if (session.roomCode) {
+    await updateSessionTranscriptInCloud(session.id, {
+      transcript: session.transcript || "",
+      language: session.language || "en",
+      aiEvaluation: rebuilt.evaluation,
+      report: rebuilt,
+    });
+  }
+  return updatedSession;
+}
+
 async function runDeepAccentScanForSession(session, onProgress = null) {
   if (!session) throw new Error("No take selected.");
-  let audioBlob = session.audio || null;
+  let audioBlob = isUsableAudioBlob(session.audio) ? session.audio : null;
   if (!audioBlob && session.audioKey) {
-    audioBlob = await getAudioBlob(session.audioKey).catch(() => null);
+    const stored = await getAudioBlob(session.audioKey).catch(() => null);
+    if (isUsableAudioBlob(stored)) audioBlob = stored;
   }
   if (!audioBlob && session.audioUrl) {
     const res = await fetch(session.audioUrl);
     if (!res.ok) throw new Error("Could not load audio for accent scan.");
-    audioBlob = await res.blob();
+    const fetched = await res.blob();
+    if (isUsableAudioBlob(fetched)) audioBlob = fetched;
   }
-  if (!audioBlob) throw new Error("No audio available to run Deep Wasm Accent Scan.");
+  if (!audioBlob) throw new Error("No playable audio available to run Deep Wasm Accent Scan.");
 
   const prosody = session.prosody || session.report?.prosody || await analyzeProsodyFromAudio(audioBlob, session.words || session.report?.words || 0);
   const accentAnalysis = await runDeepWasmAccentScan(audioBlob, session.transcript || "", prosody, onProgress);
+  accentAnalysis.scoringMode = session.scoringMode || "native-fair";
+  accentAnalysis.targetAccentId = session.targetAccentId || null;
 
-  const updatedReport = {
-    ...(session.report || buildReport({
-      transcript: session.transcript || "",
-      duration: session.duration || 0,
-      language: session.language || "en",
-      pauseCount: session.pauseCount || 0,
-      prosody,
-      accentAnalysis,
-      topic: session.topic || session.name || "",
-    })),
+  const updatedReport = buildReport({
+    transcript: session.transcript || "",
+    duration: session.duration || session.report?.duration || 0,
+    language: session.language || "en",
+    pauseCount: session.pauseCount || session.report?.pauseCount || 0,
+    envelope: session.report?.envelopePoints || null,
     prosody,
     accentAnalysis,
-  };
+    topic: session.topic || session.name || "",
+    accentOverride: session.accentOverride || null,
+    scoringMode: session.scoringMode || "native-fair",
+    targetAccentId: session.targetAccentId || null,
+  });
+  updatedReport.focus.title = (session.report?.focus?.title || session.topic || session.name || "Take").toUpperCase();
+  updatedReport.accentAnalysis = accentAnalysis;
 
   const updatedSession = {
     ...session,
     prosody,
     accentAnalysis,
+    aiEvaluation: updatedReport.evaluation,
     report: updatedReport,
   };
 
@@ -1296,6 +1365,7 @@ async function runDeepAccentScanForSession(session, onProgress = null) {
     await updateSessionTranscriptInCloud(session.id, {
       transcript: session.transcript || "",
       language: session.language || "en",
+      aiEvaluation: updatedReport.evaluation,
       report: updatedReport,
     });
   }
@@ -1370,6 +1440,8 @@ function Studio({ user, onUserChange }) {
 
     const isRoomSubmission = user.role === "participant" && Boolean(user.activeRoomCode);
 
+    const { audio: takeAudio, ...takeMeta } = take;
+
     const baseSession = {
       id: `take-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       createdAt: new Date().toISOString(),
@@ -1383,7 +1455,7 @@ function Studio({ user, onUserChange }) {
       statsLocked: Boolean(take.transcript && take.transcript.trim()),
       prosody,
       accentAnalysis,
-      ...take,
+      ...takeMeta,
       report,
     };
 
@@ -1401,7 +1473,7 @@ function Studio({ user, onUserChange }) {
     const aiRemark = generateStudentProgressRemark(user.name, [baseSession]);
 
     let audioKey = null;
-    try { audioKey = await saveAudioBlob(take.audio); } catch (storageError) { console.error(storageError); }
+    try { audioKey = await saveAudioBlob(takeAudio); } catch (storageError) { console.error(storageError); }
 
     const sessionPayload = {
       ...baseSession,
@@ -1412,12 +1484,12 @@ function Studio({ user, onUserChange }) {
       report,
     };
 
-    setLastSavedSession(sessionPayload);
+    setLastSavedSession(isUsableAudioBlob(takeAudio) ? { ...sessionPayload, audio: takeAudio } : sessionPayload);
     saveSession(sessionPayload);
 
     // Zero-waste rule: only upload audio & stats to Supabase when a Speaker submits to an active Room
     if (isRoomSubmission) {
-      await syncSessionToCloud(sessionPayload, take.audio);
+      await syncSessionToCloud(sessionPayload, takeAudio);
     }
 
     setWasmStatus("");
@@ -1574,6 +1646,11 @@ function Studio({ user, onUserChange }) {
           onRunDeepScan={async (target, onProgress) => {
             const updated = await runDeepAccentScanForSession(target, onProgress);
             setLastSavedSession(updated);
+            refreshRoom();
+          }}
+          onAccentConfigChange={async (target, cfg) => {
+            const updated = await updateSessionAccentScoring(target, cfg);
+            if (updated) setLastSavedSession(updated);
             refreshRoom();
           }}
         />
@@ -3733,6 +3810,10 @@ function AnalystDashboard({ user }) {
                           compact
                           onRunDeepScan={async (target, onProgress) => {
                             await runDeepAccentScanForSession(target, onProgress);
+                            await refresh();
+                          }}
+                          onAccentConfigChange={async (target, cfg) => {
+                            await updateSessionAccentScoring(target, cfg);
                             await refresh();
                           }}
                         />

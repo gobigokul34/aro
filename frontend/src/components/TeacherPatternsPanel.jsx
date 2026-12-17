@@ -1,7 +1,8 @@
-import { FiBookOpen, FiCpu, FiPlusCircle, FiSliders, FiUsers, FiZap } from "react-icons/fi";
+import { FiBookOpen, FiCpu, FiGlobe, FiPlusCircle, FiSliders, FiUsers, FiZap } from "react-icons/fi";
 import { buildCohortPatternReport } from "../utils/patternEngine";
 import { explainTeacherModelWeights } from "../utils/teacherCalibrator";
 import { generateDrillForPattern } from "../utils/drillGenerator";
+import { ACCENT_PROFILES, estimateTier1AccentDistribution } from "../utils/accentProfiles";
 
 export default function TeacherPatternsPanel({
   sessions = [],
@@ -12,6 +13,25 @@ export default function TeacherPatternsPanel({
 }) {
   const cohortReport = buildCohortPatternReport(sessions);
   const modelExplanation = explainTeacherModelWeights(teacherModel);
+
+  // Compute class accent distribution
+  const accentCounts = {};
+  sessions.forEach((s) => {
+    const primary =
+      s.accentOverride ||
+      s.accentAnalysis?.detectedAccent?.primary ||
+      s.report?.detectedAccent?.primary ||
+      estimateTier1AccentDistribution({ transcript: s.transcript || "", prosody: s.prosody || s.report?.prosody }).primary;
+    accentCounts[primary] = (accentCounts[primary] || 0) + 1;
+  });
+  const accentMix = Object.entries(accentCounts)
+    .map(([id, count]) => ({
+      id,
+      label: ACCENT_PROFILES[id]?.shortLabel || id,
+      count,
+      pct: Math.round((count / Math.max(1, sessions.length)) * 100),
+    }))
+    .sort((a, b) => b.count - a.count);
 
   const targetRoom =
     selectedRoomCode && selectedRoomCode !== "ALL"
@@ -27,6 +47,23 @@ export default function TeacherPatternsPanel({
           Aggregates recurring accent, grammar, filler, and pacing habits across all {cohortReport.totalStudents} student{cohortReport.totalStudents === 1 ? "" : "s"} to pinpoint shared bottlenecks and auto-generate targeted classroom drills.
         </p>
       </div>
+
+      {/* Class Accent Distribution Strip */}
+      {accentMix.length > 0 && (
+        <div className="class-accent-mix">
+          <div className="transparency-head">
+            <span className="eyebrow"><i /> CLASS ACCENT PROFILE MIX (NATIVE-FAIR SCORING ACTIVE)</span>
+            <small><FiGlobe /> Valid regional accent traits are never penalized</small>
+          </div>
+          <div className="accent-mix-chips">
+            {accentMix.map((a) => (
+              <span key={a.id} className="accent-mix-pill">
+                <strong>{a.label}</strong> {a.pct}% <small>({a.count} take{a.count === 1 ? "" : "s"})</small>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Teacher Grading Pattern Transparency Card */}
       <div className="teacher-transparency-card">

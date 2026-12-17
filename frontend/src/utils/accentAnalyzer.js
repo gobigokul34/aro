@@ -1,6 +1,13 @@
 import { decodeAudioTo16kMono } from "./wasmWhisper";
 import { approximateIPA, buildTier1AccentProfile, classifyPhonemeDivergence } from "./phonemeG2P";
+import {
+  estimateTier1AccentDistribution,
+  fuseOnnxAccentOutput,
+  getAccentProfile,
+} from "./accentProfiles";
 import { levenshtein } from "./trends";
+
+const ACCENT_MODEL_ID = (import.meta.env.VITE_ACCENT_MODEL_ID || "").trim();
 
 let accentWorkerInstance = null;
 let accentJobCounter = 0;
@@ -113,7 +120,7 @@ export function runDeepWasmAccentScan(blobOrFile, whisperTranscript = "", prosod
       worker.addEventListener("error", handleError);
 
       worker.postMessage(
-        { id, type: "accent_scan", audioFloat32 },
+        { id, type: "accent_scan", audioFloat32, accentModelId: ACCENT_MODEL_ID },
         [audioFloat32.buffer]
       );
     });
@@ -130,19 +137,46 @@ export function runDeepWasmAccentScan(blobOrFile, whisperTranscript = "", prosod
     let accentedCount = 0;
     let checkCount = 0;
 
+    // First pass: collect raw acoustic L1 markers to infer accent distribution
+    const rawMarkers = [];
+    aligned.forEach((item) => {
+      const m = classifyPhonemeDivergence(item.expected, item.heard);
+      if (m) rawMarkers.push(m);
+    });
+
+    const tier1Dist = estimateTier1AccentDistribution({
+      transcript: whisperTranscript,
+      prosody,
+      l1Patterns: rawMarkers,
+      acousticTranscript: workerRes.acousticTranscript || "",
+    });
+
+    const detectedAccent =
+      Array.isArray(workerRes.onnxAccentPredictions) && workerRes.onnxAccentPredictions.length > 0
+        ? fuseOnnxAccentOutput(workerRes.onnxAccentPredictions, tier1Dist)
+        : tier1Dist;
+
+    const accentProfileObj = getAccentProfile(detectedAccent.primary);
+
     const wordHeatmap = aligned.map((item) => {
       const marker = classifyPhonemeDivergence(item.expected, item.heard);
       let clarity = Math.round(item.similarity * 100);
       let status = "clear";
 
+      // Native-fair credit: non-rhotic UK/Aus /r/ drop or non-penalized regional markers stay Clear/Intelligible
+      const isNonPenalized = marker && accentProfileObj.nonPenalizedMarkers.includes(marker.id);
+
       if (item.similarity >= 0.85) {
         status = "clear";
+        clearCount++;
+      } else if (isNonPenalized && item.similarity >= 0.52) {
+        status = "clear";
+        clarity = Math.max(clarity, 84);
         clearCount++;
       } else if (marker && item.similarity >= 0.45) {
         status = "accented";
         accentedCount++;
-        // Intelligibility-first: recognizable L1 accent shifts keep moderate-high clarity credit
-        clarity = Math.max(clarity, 68);
+        clarity = Math.max(clarity, 70);
         if (!markerMap.has(marker.id)) {
           markerMap.set(marker.id, { ...marker, count: 0, examples: [] });
         }
@@ -177,10 +211,10 @@ export function runDeepWasmAccentScan(blobOrFile, whisperTranscript = "", prosod
 
     const accentProfile =
       intelligibilityScore >= 86
-        ? `High Global Intelligibility (${intelligibilityScore}%) · ${rhythmProfile} rhythm · Clear acoustic alignment`
+        ? `${detectedAccent.primaryLabel} (${detectedAccent.primaryPct}% likely) · High Intelligibility (${intelligibilityScore}%)`
         : intelligibilityScore >= 70
-        ? `Intelligible with L1 Markers (${intelligibilityScore}%) · ${l1Patterns[0]?.label || rhythmProfile}`
-        : `Developing Articulation Clarity (${intelligibilityScore}%) · ${checkCount} words need slower enunciation`;
+        ? `${detectedAccent.primaryLabel} (${detectedAccent.primaryPct}% likely) · Intelligible (${intelligibilityScore}%) · ${l1Patterns[0]?.label || rhythmProfile}`
+        : `${detectedAccent.primaryLabel} (${detectedAccent.primaryPct}% likely) · Developing Clarity (${intelligibilityScore}%)`;
 
     return {
       tier: "tier2-wasm-wav2vec2",
@@ -188,6 +222,9 @@ export function runDeepWasmAccentScan(blobOrFile, whisperTranscript = "", prosod
       acousticTranscript: workerRes.acousticTranscript,
       intelligibilityScore,
       accentProfile,
+      detectedAccent,
+      scoringMode: "native-fair",
+      targetAccentId: null,
       rhythmProfile,
       intonationClass: prosody?.intonationClass || "balanced",
       counts: { clear: clearCount, accented: accentedCount, check: checkCount },

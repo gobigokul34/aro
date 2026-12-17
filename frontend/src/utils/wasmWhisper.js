@@ -14,13 +14,39 @@ function getWorker() {
   return workerInstance;
 }
 
+export async function readAudioAsArrayBuffer(source) {
+  if (!source) {
+    throw new Error("No audio data available to decode.");
+  }
+  if (source instanceof ArrayBuffer) {
+    return source.slice(0);
+  }
+  if (ArrayBuffer.isView(source)) {
+    return source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
+  }
+  if (typeof source === "string") {
+    const res = await fetch(source);
+    if (!res.ok) {
+      throw new Error(`Could not load audio from URL (${res.status}).`);
+    }
+    return await res.arrayBuffer();
+  }
+  if (typeof source.arrayBuffer === "function") {
+    return await source.arrayBuffer();
+  }
+  if (source instanceof Blob) {
+    return await new Response(source).arrayBuffer();
+  }
+  throw new Error("Audio data is not a readable Blob/File in this browser session.");
+}
+
 export async function decodeAudioTo16kMono(blobOrFile) {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) {
     throw new Error("Web Audio API is not available in this browser.");
   }
 
-  const arrayBuffer = await blobOrFile.arrayBuffer();
+  const arrayBuffer = await readAudioAsArrayBuffer(blobOrFile);
   const ctx = new AudioCtx();
 
   try {

@@ -1,4 +1,5 @@
 import { levenshtein } from "./trends";
+import { estimateTier1AccentDistribution } from "./accentProfiles";
 
 // Lightweight English Grapheme-to-IPA approximation for word-level feedback
 export function approximateIPA(rawWord = "") {
@@ -181,21 +182,31 @@ export function buildTier1AccentProfile(transcript = "", prosody = null) {
     thWords.forEach((w) => addHit(L1_MARKER_INFO.th_stopping, w.replace(/[^a-zA-Z]/g, "")));
   }
 
+  const l1Patterns = Array.from(markerHits.values());
+  const detectedAccent = estimateTier1AccentDistribution({
+    transcript,
+    prosody,
+    l1Patterns,
+  });
+
   const accentProfile =
     intelligibilityScore >= 85
-      ? `High Global Intelligibility · ${rhythmProfile} cadence (${pitchRange} st pitch span)`
+      ? `${detectedAccent.primaryLabel} (${detectedAccent.primaryPct}% likely) · High Global Intelligibility (${rhythmProfile})`
       : intelligibilityScore >= 72
-      ? `Clear & Intelligible · ${rhythmProfile} rhythm · Run Deep Wasm Scan for phoneme accuracy`
-      : `Developing Clarity · Focus on pacing & vocal stress · Run Deep Wasm Scan`;
+      ? `${detectedAccent.primaryLabel} (${detectedAccent.primaryPct}% likely) · Clear & Intelligible · Run Deep Wasm Scan`
+      : `${detectedAccent.primaryLabel} (${detectedAccent.primaryPct}% likely) · Developing Clarity · Focus on pacing & articulation`;
 
   return {
     tier: "tier1-prosody",
     intelligibilityScore,
     accentProfile,
+    detectedAccent,
+    scoringMode: "native-fair",
+    targetAccentId: null,
     rhythmProfile,
     intonationClass,
     wordHeatmap,
-    l1Patterns: Array.from(markerHits.values()),
+    l1Patterns,
     scannedAt: new Date().toISOString(),
   };
 }

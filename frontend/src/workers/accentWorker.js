@@ -5,6 +5,8 @@ env.useBrowserCache = true;
 
 const ACOUSTIC_MODEL_ID = "Xenova/wav2vec2-base-960h";
 let acousticPipelinePromise = null;
+let loadedClassifierId = "";
+let classifierPipelinePromise = null;
 
 async function getAcousticPipeline(onProgress) {
   if (acousticPipelinePromise) return acousticPipelinePromise;
@@ -36,8 +38,67 @@ async function getAcousticPipeline(onProgress) {
   return acousticPipelinePromise;
 }
 
+async function getAccentClassifierPipeline(modelId, onProgress) {
+  if (classifierPipelinePromise && loadedClassifierId === modelId) {
+    return classifierPipelinePromise;
+  }
+  loadedClassifierId = modelId;
+  classifierPipelinePromise = pipeline("audio-classification", modelId, {
+    device: "wasm",
+    dtype: "q8",
+    progress_callback: (info) => {
+      if (!onProgress) return;
+      if (info.status === "progress" && typeof info.progress === "number") {
+        onProgress({
+          stage: "downloading",
+          progress: Math.round(info.progress),
+          modelName: modelId.split("/").pop() || "accent-classifier",
+        });
+      }
+    },
+  }).catch((err) => {
+    classifierPipelinePromise = null;
+    loadedClassifierId = "";
+    throw err;
+  });
+  return classifierPipelinePromise;
+}
+
+async function runChunkedAccentClassification(audioFloat32, modelId, postProgress) {
+  const classifier = await getAccentClassifierPipeline(modelId, postProgress);
+  postProgress({ stage: "classifying", progress: 100, modelName: modelId.split("/").pop() });
+
+  const sampleRate = 16000;
+  const sliceSamples = sampleRate * 6; // 6-second active speech windows
+  const totals = new Map();
+  let chunkCount = 0;
+
+  for (let offset = 0; offset < audioFloat32.length && chunkCount < 6; offset += sliceSamples) {
+    const slice = audioFloat32.subarray(offset, Math.min(audioFloat32.length, offset + sliceSamples));
+    if (slice.length < sampleRate * 1.2) continue;
+
+    // Skip silent windows
+    let energy = 0;
+    for (let i = 0; i < slice.length; i += 8) energy += slice[i] * slice[i];
+    if (Math.sqrt(energy / (slice.length / 8)) < 0.01) continue;
+
+    const preds = await classifier(slice, { top_k: 8 });
+    if (Array.isArray(preds)) {
+      preds.forEach((p) => {
+        totals.set(p.label, (totals.get(p.label) || 0) + Number(p.score || 0));
+      });
+      chunkCount++;
+    }
+  }
+
+  if (chunkCount === 0) return [];
+  return Array.from(totals.entries())
+    .map(([label, sum]) => ({ label, score: sum / chunkCount }))
+    .sort((a, b) => b.score - a.score);
+}
+
 self.onmessage = async (event) => {
-  const { id, type, audioFloat32 } = event.data || {};
+  const { id, type, audioFloat32, accentModelId = "" } = event.data || {};
   if (type !== "accent_scan") return;
 
   const postProgress = (payload) => {
@@ -62,10 +123,24 @@ self.onmessage = async (event) => {
       if (out?.text) parts.push(out.text.trim());
     }
 
+    let onnxAccentPredictions = [];
+    if (accentModelId && accentModelId.trim()) {
+      try {
+        onnxAccentPredictions = await runChunkedAccentClassification(
+          audioFloat32,
+          accentModelId.trim(),
+          postProgress
+        );
+      } catch (clsErr) {
+        console.warn("Optional ONNX accent classifier skipped:", clsErr?.message || clsErr);
+      }
+    }
+
     self.postMessage({
       id,
       type: "result",
       acousticTranscript: parts.join(" ").trim(),
+      onnxAccentPredictions,
       modelUsed: ACOUSTIC_MODEL_ID,
     });
   } catch (err) {

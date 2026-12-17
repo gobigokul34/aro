@@ -1,5 +1,6 @@
 import { generateSyntheticEnvelope } from "./amplitudeEnvelope";
 import { estimateProsodyFallback } from "./prosodyAnalyzer";
+import { computeAccentAwareAdjustments, estimateTier1AccentDistribution } from "./accentProfiles";
 
 const clamp = (value, min = 0, max = 100) => Math.max(min, Math.min(max, Math.round(value)));
 
@@ -198,6 +199,9 @@ export function buildReport({
   prosody = null,
   accentAnalysis = null,
   topic = "",
+  accentOverride = null,
+  scoringMode = "native-fair",
+  targetAccentId = null,
 }) {
   const ling = analyzeLinguistics(transcript, topic);
   const words = ling.words;
@@ -266,17 +270,38 @@ export function buildReport({
     };
   }
 
-  // Deterministic 5-Pillar Scoring (/10 each, /50 total) — zero random hashing
+  // Accent-aware fairness profile (Indian, US, UK, Australian, East/SE Asian, Eastern European, Canadian)
+  const detectedAccent =
+    accentAnalysis?.detectedAccent ||
+    estimateTier1AccentDistribution({
+      transcript,
+      prosody: prosodyStats,
+      l1Patterns: accentAnalysis?.l1Patterns || [],
+    });
+
+  const resolvedAccentId = accentOverride || detectedAccent.primary || "international";
+  const accentAdj = computeAccentAwareAdjustments({
+    detectedAccentId: resolvedAccentId,
+    scoringMode: accentAnalysis?.scoringMode || scoringMode,
+    targetAccentId: accentAnalysis?.targetAccentId || targetAccentId,
+    wpm,
+    prosody: prosodyStats,
+    l1Patterns: accentAnalysis?.l1Patterns || [],
+  });
+  const [fairMinWpm, fairMaxWpm] = accentAdj.wpmBand;
+
+  // Deterministic 5-Pillar Scoring (/10 each, /50 total) — zero random hashing, accent-fair
   // 1. Fluency (/10)
   const fillerRate = words > 0 ? fillers / words : 0;
-  let fluency = 9.5;
+  let fluency = 9.2;
   if (words < 12) fluency -= 2.5;
-  if (wpm > 0 && (wpm < 100 || wpm > 185)) fluency -= 2.2;
-  else if (wpm > 0 && (wpm < 120 || wpm > 165)) fluency -= 1.0;
+  if (wpm > 0 && (wpm < fairMinWpm - 20 || wpm > fairMaxWpm + 20)) fluency -= 2.0;
+  else if (wpm > 0 && (wpm < fairMinWpm || wpm > fairMaxWpm)) fluency -= 0.9;
   if (fillerRate > 0.08) fluency -= 2.5;
   else if (fillerRate > 0.04) fluency -= 1.3;
   else if (fillers >= 2) fluency -= 0.5;
   if (prosodyStats.speechRatio < 0.55) fluency -= 0.8;
+  fluency += accentAdj.fluencyBonus;
   fluency = clamp(fluency, 3, 10);
 
   // 2. Vocabulary (/10)
@@ -307,10 +332,10 @@ export function buildReport({
   if (wordsPerPhrase >= 8 && wordsPerPhrase <= 22) grammar += 0.5;
   grammar = clamp(grammar, 3, 10);
 
-  // 4. Pronunciation & Clarity (/10) — uses real Wasm Accent/Phoneme intelligibility when available + Prosody
-  let pronunciation = 7.6;
+  // 4. Pronunciation & Clarity (/10) — uses Wasm Accent/Phoneme intelligibility + accent fairness profile
+  let pronunciation = 7.4;
   if (accentAnalysis && typeof accentAnalysis.intelligibilityScore === "number") {
-    pronunciation = 2 + (accentAnalysis.intelligibilityScore / 100) * 8;
+    pronunciation = 2 + (accentAnalysis.intelligibilityScore / 100) * 7.8;
   } else {
     pronunciation += (ling.tokenClarityRatio - 0.85) * 6;
     if (prosodyStats.intonationClass === "expressive") pronunciation += 1.0;
@@ -319,6 +344,7 @@ export function buildReport({
     if (prosodyStats.energyModulation >= 0.3 && prosodyStats.energyModulation <= 0.85) pronunciation += 0.6;
     if (words < 10) pronunciation -= 1.8;
   }
+  pronunciation += accentAdj.pronunciationBonus;
   pronunciation = clamp(pronunciation, 3, 10);
 
   // 5. Comprehension & Coherence (/10)
@@ -369,6 +395,8 @@ export function buildReport({
     evaluation,
     brownScale,
     prosody: prosodyStats,
+    detectedAccent,
+    accentScoring: accentAdj,
     diagnostics: ling,
     peakDb: `${peakDb} dB`,
     rmsDb: `${rmsDb} dB`,

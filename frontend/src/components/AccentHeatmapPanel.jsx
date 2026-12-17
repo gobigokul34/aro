@@ -1,10 +1,12 @@
 import { useState } from "react";
-import { FiActivity, FiCheckCircle, FiCpu, FiVolume2 } from "react-icons/fi";
+import { FiActivity, FiCheckCircle, FiCpu, FiGlobe, FiSliders, FiVolume2 } from "react-icons/fi";
 import { buildTier1AccentProfile } from "../utils/phonemeG2P";
+import { ACCENT_ORDER, ACCENT_PROFILES, computeAccentAwareAdjustments } from "../utils/accentProfiles";
 
 export default function AccentHeatmapPanel({
   session,
   onRunDeepScan,
+  onAccentConfigChange,
   compact = false,
 }) {
   const [scanning, setScanning] = useState(false);
@@ -16,6 +18,23 @@ export default function AccentHeatmapPanel({
   const analysis =
     session.accentAnalysis ||
     buildTier1AccentProfile(session.transcript || "", prosody);
+
+  const detected = analysis.detectedAccent || session.report?.detectedAccent || null;
+  const accentOverride = session.accentOverride || null;
+  const activeAccentId = accentOverride || detected?.primary || "international";
+  const scoringMode = session.scoringMode || analysis.scoringMode || "native-fair";
+  const targetAccentId = session.targetAccentId || analysis.targetAccentId || "us";
+
+  const accentScoring =
+    session.report?.accentScoring ||
+    computeAccentAwareAdjustments({
+      detectedAccentId: activeAccentId,
+      scoringMode,
+      targetAccentId: scoringMode === "target-accent" ? targetAccentId : null,
+      wpm: session.wpm || session.report?.wpm || 0,
+      prosody,
+      l1Patterns: analysis.l1Patterns || [],
+    });
 
   const isDeep = analysis.tier === "tier2-wasm-wav2vec2";
   const hasAudio = Boolean(session.audioKey || session.audioUrl || session.audio);
@@ -31,9 +50,11 @@ export default function AccentHeatmapPanel({
           setScanMsg(`Loading ${p.modelName || "wav2vec2"} (${p.progress || 0}%)...`);
         } else if (p?.stage === "scanning") {
           setScanMsg("Running Wasm CTC acoustic phoneme alignment...");
+        } else if (p?.stage === "classifying") {
+          setScanMsg(`Classifying regional accent (${p.modelName || "ONNX"})...`);
         }
       });
-      setScanMsg("Deep Wasm accent scan complete.");
+      setScanMsg("Deep Wasm accent & phoneme scan complete.");
     } catch (err) {
       setScanMsg(err?.message || "Deep scan unavailable; showing Tier-1 prosody clarity.");
     } finally {
@@ -46,7 +67,7 @@ export default function AccentHeatmapPanel({
       <div className="accent-panel-head">
         <div>
           <span className="eyebrow">
-            <i /> ACCENT &amp; PRONUNCIATION INTELLIGENCE ({isDeep ? "TIER-2 WASM WAV2VEC2" : "TIER-1 PROSODY"})
+            <i /> ACCENT DETECTION &amp; ACCENT-FAIR SCORING ({isDeep ? "TIER-2 WASM" : "TIER-1 INSTANT"})
           </span>
           <p className="accent-profile-line">{analysis.accentProfile}</p>
         </div>
@@ -69,6 +90,102 @@ export default function AccentHeatmapPanel({
       </div>
 
       {scanMsg && <div className="accent-scan-status">{scanMsg}</div>}
+
+      {/* Regional Accent Detection Probability Bars */}
+      {detected?.distribution?.length > 0 && (
+        <div className="accent-distribution-box">
+          <div className="accent-dist-head">
+            <span>
+              <FiGlobe /> DETECTED ACCENT MIX:{" "}
+              <strong>{ACCENT_PROFILES[activeAccentId]?.label || detected.primaryLabel}</strong>
+              {accentOverride ? " (Manual)" : ` (${detected.primaryPct}% ${detected.confidence})`}
+            </span>
+            <small>
+              {detected.source === "tier2-onnx-classifier"
+                ? "ONNX AUDIO CLASSIFIER"
+                : detected.source === "tier2-acoustic-fusion"
+                ? "WAV2VEC2 + PROSODY FUSION"
+                : "ACOUSTIC + RHYTHM PRIOR"}
+            </small>
+          </div>
+          <div className="accent-bars-grid">
+            {detected.distribution.slice(0, 5).map((item, idx) => (
+              <div key={item.id} className={`accent-bar-item ${item.id === activeAccentId ? "is-primary" : ""}`}>
+                <div className="accent-bar-top">
+                  <span>{item.shortLabel}</span>
+                  <b>{item.pct}%</b>
+                </div>
+                <div className="accent-bar-track">
+                  <div
+                    className={`accent-bar-fill ${idx === 0 ? "is-top" : ""}`}
+                    style={{ width: `${Math.max(4, item.pct)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Interactive Accent Fairness / Target Mode Controls */}
+          {onAccentConfigChange && (
+            <div className="accent-controls-row">
+              <label>
+                <span><FiSliders /> DETECTED ACCENT:</span>
+                <select
+                  value={accentOverride || "auto"}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    onAccentConfigChange(session, {
+                      accentOverride: val === "auto" ? null : val,
+                      scoringMode,
+                      targetAccentId,
+                    });
+                  }}
+                >
+                  <option value="auto">Auto ({detected.primaryLabel})</option>
+                  {ACCENT_ORDER.map((id) => (
+                    <option key={id} value={id}>{ACCENT_PROFILES[id].label}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label>
+                <span>SCORING MODE:</span>
+                <select
+                  value={scoringMode === "target-accent" ? `target:${targetAccentId}` : "native-fair"}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === "native-fair") {
+                      onAccentConfigChange(session, {
+                        accentOverride,
+                        scoringMode: "native-fair",
+                        targetAccentId: null,
+                      });
+                    } else {
+                      const target = val.replace("target:", "");
+                      onAccentConfigChange(session, {
+                        accentOverride,
+                        scoringMode: "target-accent",
+                        targetAccentId: target,
+                      });
+                    }
+                  }}
+                >
+                  <option value="native-fair">Native-Fair (Score for {ACCENT_PROFILES[activeAccentId]?.shortLabel || "Accent"})</option>
+                  <option value="target:us">Practice Target: US English</option>
+                  <option value="target:uk">Practice Target: UK (British)</option>
+                  <option value="target:australian">Practice Target: Australian</option>
+                  <option value="target:indian">Practice Target: Indian English</option>
+                  <option value="target:international">Practice Target: Global Neutral</option>
+                </select>
+              </label>
+            </div>
+          )}
+
+          <div className="accent-fairness-banner">
+            <strong>SCORING RULE:</strong> {accentScoring.modeNote}
+          </div>
+        </div>
+      )}
 
       {/* Prosody & Rhythm Mini Strip */}
       {prosody && (

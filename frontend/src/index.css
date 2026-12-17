@@ -4069,5 +4069,130 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
   line-height: 1.45;
 }
 
+/* Regional Accent Detection & Accent-Fair Scoring */
+.accent-distribution-box {
+  padding: 0.85rem 0.95rem;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.accent-dist-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--mono);
+  font-size: 0.74rem;
+}
+
+.accent-dist-head span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.accent-dist-head small {
+  font-size: 0.65rem;
+  opacity: 0.7;
+}
+
+.accent-bars-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 0.55rem;
+}
+
+.accent-bar-item {
+  padding: 0.4rem 0.55rem;
+  border: 1px solid rgba(16, 15, 13, 0.25);
+  background: var(--paper);
+}
+
+.accent-bar-item.is-primary {
+  border: 1.5px solid var(--ink);
+  background: rgba(201, 255, 47, 0.18);
+}
+
+.accent-bar-top {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  margin-bottom: 0.28rem;
+}
+
+.accent-bar-track {
+  height: 6px;
+  background: rgba(16, 15, 13, 0.12);
+}
+
+.accent-bar-fill {
+  height: 100%;
+  background: rgba(16, 15, 13, 0.55);
+}
+
+.accent-bar-fill.is-top {
+  background: var(--ink);
+}
+
+.accent-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding-top: 0.35rem;
+  border-top: 1px dashed rgba(16, 15, 13, 0.25);
+}
+
+.accent-controls-row label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+}
+
+.accent-controls-row select {
+  padding: 0.3rem 0.55rem;
+  border: 1.5px solid var(--ink);
+  background: var(--paper);
+  font-family: var(--mono);
+  font-size: 0.72rem;
+}
+
+.accent-fairness-banner {
+  padding: 0.5rem 0.7rem;
+  border-left: 3px solid var(--ink);
+  background: rgba(16, 15, 13, 0.04);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.class-accent-mix {
+  padding: 1rem 1.2rem;
+  border: 2px solid var(--ink);
+  background: rgba(201, 255, 47, 0.14);
+}
+
+.accent-mix-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin-top: 0.45rem;
+}
+
+.accent-mix-pill {
+  padding: 0.35rem 0.7rem;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+}
+
+
 
 

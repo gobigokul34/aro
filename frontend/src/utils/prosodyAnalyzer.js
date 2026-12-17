@@ -1,3 +1,5 @@
+import { readAudioAsArrayBuffer } from "./wasmWhisper";
+
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 
 function percentile(sortedArr, p) {
@@ -215,7 +217,7 @@ export async function analyzeProsodyFromAudio(blobOrFile, wordCount = 0) {
 
   const ctx = new AudioCtx();
   try {
-    const ab = await blobOrFile.arrayBuffer();
+    const ab = await readAudioAsArrayBuffer(blobOrFile);
     const decoded = await ctx.decodeAudioData(ab.slice(0));
     const dur = Number.isFinite(decoded.duration) ? decoded.duration : 0;
     const targetRate = 16000;

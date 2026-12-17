@@ -192,17 +192,28 @@ export function leaveRoom(user) {
   return updatedUser;
 }
 
+function stripNonSerializableAudio(session) {
+  if (!session || typeof session !== "object" || !("audio" in session)) return session;
+  const { audio: _discardBlob, ...rest } = session;
+  return rest;
+}
+
+function readSessions() {
+  return read(SESSIONS_KEY).map(stripNonSerializableAudio);
+}
+
 export function saveSession(session) {
-  const sessions = read(SESSIONS_KEY);
-  const existingIdx = sessions.findIndex((s) => s.id === session.id);
+  const cleanSession = stripNonSerializableAudio(session);
+  const sessions = readSessions();
+  const existingIdx = sessions.findIndex((s) => s.id === cleanSession.id);
   if (existingIdx >= 0) {
-    sessions[existingIdx] = { ...sessions[existingIdx], ...session };
+    sessions[existingIdx] = { ...sessions[existingIdx], ...cleanSession };
   } else {
-    sessions.unshift(session);
+    sessions.unshift(cleanSession);
   }
   write(SESSIONS_KEY, sessions);
   notify();
-  return session;
+  return cleanSession;
 }
 
 export async function syncSessionToCloud(session, audioBlob = null) {
@@ -301,7 +312,7 @@ function mapCloudSession(d) {
 
 export async function fetchSessionsFromCloud({ roomCode = null } = {}) {
   if (!isSupabaseConfigured()) {
-    return roomCode ? getRoomSessions(roomCode) : read(SESSIONS_KEY);
+    return roomCode ? getRoomSessions(roomCode) : readSessions();
   }
 
   let query = supabase.from("sessions").select("*").order("created_at", { ascending: false });
@@ -311,7 +322,7 @@ export async function fetchSessionsFromCloud({ roomCode = null } = {}) {
 
   const { data, error } = await query;
   if (error || !data) {
-    return roomCode ? getRoomSessions(roomCode) : read(SESSIONS_KEY);
+    return roomCode ? getRoomSessions(roomCode) : readSessions();
   }
 
   return data.map(mapCloudSession);
@@ -319,7 +330,7 @@ export async function fetchSessionsFromCloud({ roomCode = null } = {}) {
 
 export async function saveTeacherGradeToCloud(sessionId, { teacherGrade, teacherRemark, gradedBy }) {
   const gradedAt = new Date().toISOString();
-  const sessions = read(SESSIONS_KEY);
+  const sessions = readSessions();
   const idx = sessions.findIndex((s) => s.id === sessionId);
   if (idx >= 0) {
     sessions[idx] = {
@@ -349,9 +360,10 @@ export async function saveTeacherGradeToCloud(sessionId, { teacherGrade, teacher
 }
 
 export async function updateSessionTranscriptInCloud(sessionId, updates) {
-  const sessions = read(SESSIONS_KEY);
+  const sessions = readSessions();
   const idx = sessions.findIndex((s) => s.id === sessionId);
-  const mergedLocal = idx >= 0 ? { ...sessions[idx], ...updates } : { id: sessionId, ...updates };
+  const cleanUpdates = stripNonSerializableAudio(updates);
+  const mergedLocal = idx >= 0 ? { ...sessions[idx], ...cleanUpdates } : { id: sessionId, ...cleanUpdates };
 
   if (idx >= 0) {
     sessions[idx] = mergedLocal;
@@ -436,11 +448,11 @@ export async function fetchTeacherModelFromCloud(teacherId) {
 }
 
 export function getUserSessions(userId) {
-  return read(SESSIONS_KEY).filter((session) => session.userId === userId);
+  return readSessions().filter((session) => session.userId === userId);
 }
 
 export function getRoomSessions(roomCode) {
-  return read(SESSIONS_KEY).filter((session) => session.roomCode === roomCode);
+  return readSessions().filter((session) => session.roomCode === roomCode);
 }
 
 export function deleteLocalSession(sessionId) {

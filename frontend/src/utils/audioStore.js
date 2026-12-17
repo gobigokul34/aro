@@ -25,7 +25,7 @@ function getStore(mode) {
 }
 
 export async function saveAudioBlob(blob) {
-  if (!blob || !window.indexedDB) return null;
+  if (!(blob instanceof Blob) || blob.size === 0 || !window.indexedDB) return null;
   const audioKey = `audio-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   const { database, store } = await getStore("readwrite");
 
