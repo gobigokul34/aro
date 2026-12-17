@@ -31,6 +31,61 @@ export function extractSpeechFeatures(session) {
   };
 }
 
+const FEATURE_LABELS = [
+  { idx: 1, key: "wpmNorm", label: "Speaking Speed (WPM)" },
+  { idx: 2, key: "durationNorm", label: "Response Duration" },
+  { idx: 3, key: "wordsNorm", label: "Speech Depth / Word Count" },
+  { idx: 4, key: "fillerRate", label: "Filler Control" },
+  { idx: 5, key: "pauseRate", label: "Pause Rhythm" },
+  { idx: 6, key: "lexicalDiversity", label: "Vocabulary Diversity" },
+  { idx: 7, key: "sentenceLenNorm", label: "Clause / Sentence Structure" },
+  { idx: 8, key: "paceOptimal", label: "Optimal Pace Band (130–155 WPM)" },
+];
+
+export function explainTeacherModelWeights(model) {
+  if (!model || !model.weights || !model.ready) {
+    return {
+      ready: false,
+      summary: `Grade ${Math.max(0, 5 - (model?.sampleCount || 0))} more take(s) to unlock grading pattern transparency.`,
+      topDrivers: [],
+    };
+  }
+
+  const importance = FEATURE_LABELS.map((feat) => {
+    let mag = 0;
+    let signed = 0;
+    PILLARS.forEach((pillar) => {
+      const w = model.weights?.[pillar]?.[feat.idx] || 0;
+      mag += Math.abs(w);
+      signed += w;
+    });
+    return {
+      label: feat.label,
+      magnitude: mag,
+      direction: signed >= 0 ? "rewards" : "penalizes",
+    };
+  });
+
+  const totalMag = importance.reduce((sum, item) => sum + item.magnitude, 0) || 1;
+  const normalized = importance
+    .map((item) => ({
+      ...item,
+      sharePct: Math.round((item.magnitude / totalMag) * 100),
+    }))
+    .sort((a, b) => b.sharePct - a.sharePct);
+
+  const top3 = normalized.slice(0, 3);
+  const summary = top3.length
+    ? `Your grading model (${model.sampleCount} takes, ±${model.maeTotal ?? 0} MAE) weighs ${top3[0].label} (${top3[0].sharePct}%) and ${top3[1]?.label || "Fluency"} (${top3[1]?.sharePct || 0}%) most strongly.`
+    : "Model calibrated.";
+
+  return {
+    ready: true,
+    summary,
+    topDrivers: top3,
+  };
+}
+
 function featureObjToVector(f) {
   // Include bias term 1 at index 0
   return [

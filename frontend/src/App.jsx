@@ -35,13 +35,25 @@ import {
   FiSliders,
   FiEye,
   FiTag,
+  FiCpu,
 } from "react-icons/fi";
 import useRecorder from "./hooks/useRecorder";
 import { formatDuration } from "./utils/analytics";
-import { buildReport } from "./utils/report";
+import { buildReport, BROWN_RUBRIC_DESCRIPTORS } from "./utils/report";
 import { extractAmplitudeEnvelope, generateSyntheticEnvelope } from "./utils/amplitudeEnvelope";
+import { analyzeProsodyFromAudio } from "./utils/prosodyAnalyzer";
+import { buildTier1AccentProfile } from "./utils/phonemeG2P";
+import { runDeepWasmAccentScan } from "./utils/accentAnalyzer";
+import {
+  getSoloBenchmarkId,
+  setSoloBenchmarkId,
+  analyzePatternHistory,
+} from "./utils/patternEngine";
 import { deleteAudioBlob, getAudioBlob, saveAudioBlob } from "./utils/audioStore";
 import AudioPlayer from "./components/AudioPlayer";
+import AccentHeatmapPanel from "./components/AccentHeatmapPanel";
+import SoloImprovementCoach from "./components/SoloImprovementCoach";
+import TeacherPatternsPanel from "./components/TeacherPatternsPanel";
 import { groupSimilarTakes, calculateTrend, generateTopicComparisonReport } from "./utils/trends";
 import { isSupabaseConfigured } from "./utils/supabaseClient";
 import {
@@ -1206,6 +1218,14 @@ function SessionDetail({ session, onSessionUpdated }) {
         <b>Cue: {report.focus.cue}</b>
       </div>
       <ReportGraph report={report} compact />
+      <AccentHeatmapPanel
+        session={session}
+        compact
+        onRunDeepScan={async (target, onProgress) => {
+          await runDeepAccentScanForSession(target, onProgress);
+          onSessionUpdated?.();
+        }}
+      />
       <details className="transcript-details" open>
         <summary>Read transcript ({report.words || 0} words) <FiChevronRight /></summary>
         <p className="detail-transcript-text">{session.transcript || "No transcript recorded yet. Use your Whisper below to transcribe this audio."}</p>
@@ -1234,16 +1254,68 @@ function SessionDetail({ session, onSessionUpdated }) {
   );
 }
 
+async function runDeepAccentScanForSession(session, onProgress = null) {
+  if (!session) throw new Error("No take selected.");
+  let audioBlob = session.audio || null;
+  if (!audioBlob && session.audioKey) {
+    audioBlob = await getAudioBlob(session.audioKey).catch(() => null);
+  }
+  if (!audioBlob && session.audioUrl) {
+    const res = await fetch(session.audioUrl);
+    if (!res.ok) throw new Error("Could not load audio for accent scan.");
+    audioBlob = await res.blob();
+  }
+  if (!audioBlob) throw new Error("No audio available to run Deep Wasm Accent Scan.");
+
+  const prosody = session.prosody || session.report?.prosody || await analyzeProsodyFromAudio(audioBlob, session.words || session.report?.words || 0);
+  const accentAnalysis = await runDeepWasmAccentScan(audioBlob, session.transcript || "", prosody, onProgress);
+
+  const updatedReport = {
+    ...(session.report || buildReport({
+      transcript: session.transcript || "",
+      duration: session.duration || 0,
+      language: session.language || "en",
+      pauseCount: session.pauseCount || 0,
+      prosody,
+      accentAnalysis,
+      topic: session.topic || session.name || "",
+    })),
+    prosody,
+    accentAnalysis,
+  };
+
+  const updatedSession = {
+    ...session,
+    prosody,
+    accentAnalysis,
+    report: updatedReport,
+  };
+
+  saveSession(updatedSession);
+  if (session.roomCode) {
+    await updateSessionTranscriptInCloud(session.id, {
+      transcript: session.transcript || "",
+      language: session.language || "en",
+      report: updatedReport,
+    });
+  }
+  return updatedSession;
+}
+
 function Studio({ user, onUserChange }) {
   const inputRef = useRef(null);
   const [seekTime, setSeekTime] = useState(null);
   const [practiceTopic, setPracticeTopic] = useState("Product Pitch");
   const [room, setRoom] = useState(() => user.role === "leader" ? getLeaderRoom(user.id) : getRoom(user.activeRoomCode));
   const [roomSessions, setRoomSessions] = useState([]);
+  const [soloSessions, setSoloSessions] = useState(() => getUserSessions(user.id));
+  const [benchmarkId, setBenchmarkId] = useState(() => getSoloBenchmarkId(user.id));
+  const [pinnedGoal, setPinnedGoal] = useState("");
   const [wasmStatus, setWasmStatus] = useState("");
-  const [lastSavedReport, setLastSavedReport] = useState(null);
+  const [lastSavedSession, setLastSavedSession] = useState(null);
 
   const refreshRoom = useCallback(async () => {
+    setSoloSessions(getUserSessions(user.id));
     const nextRoom = user.role === "leader" ? getLeaderRoom(user.id) : getRoom(user.activeRoomCode);
     setRoom(nextRoom);
     if (nextRoom) {
@@ -1272,18 +1344,29 @@ function Studio({ user, onUserChange }) {
   const persistCompletedSession = useCallback(async (take) => {
     const cleanTopic = (practiceTopic && practiceTopic.trim()) ? practiceTopic.trim() : "Speech Practice";
     const topicIdx = room?.topics?.length ? Math.max(0, room.topics.indexOf(cleanTopic)) : 0;
+    const rawWords = (take.transcript || "").trim().split(/\s+/).filter(Boolean).length;
 
     let envelope = null;
+    let prosody = null;
     if (take.audio) {
-      try {
-        envelope = await extractAmplitudeEnvelope(take.audio, 70);
-      } catch {
-        envelope = null;
-      }
+      const [envRes, prosRes] = await Promise.all([
+        extractAmplitudeEnvelope(take.audio, 70).catch(() => null),
+        analyzeProsodyFromAudio(take.audio, rawWords).catch(() => null),
+      ]);
+      envelope = envRes;
+      prosody = prosRes;
     }
 
-    const report = buildReport({ ...take, envelope });
+    const accentAnalysis = buildTier1AccentProfile(take.transcript || "", prosody);
+    const report = buildReport({
+      ...take,
+      envelope,
+      prosody,
+      accentAnalysis,
+      topic: cleanTopic,
+    });
     report.focus.title = cleanTopic.toUpperCase();
+    report.accentAnalysis = accentAnalysis;
 
     const isRoomSubmission = user.role === "participant" && Boolean(user.activeRoomCode);
 
@@ -1298,6 +1381,8 @@ function Studio({ user, onUserChange }) {
       name: cleanTopic,
       topicIndex: topicIdx,
       statsLocked: Boolean(take.transcript && take.transcript.trim()),
+      prosody,
+      accentAnalysis,
       ...take,
       report,
     };
@@ -1327,7 +1412,7 @@ function Studio({ user, onUserChange }) {
       report,
     };
 
-    setLastSavedReport(report);
+    setLastSavedSession(sessionPayload);
     saveSession(sessionPayload);
 
     // Zero-waste rule: only upload audio & stats to Supabase when a Speaker submits to an active Room
@@ -1338,6 +1423,24 @@ function Studio({ user, onUserChange }) {
     setWasmStatus("");
     refreshRoom();
   }, [practiceTopic, refreshRoom, room, user]);
+
+  const handleToggleBenchmark = (sessionId) => {
+    setSoloBenchmarkId(user.id, sessionId);
+    setBenchmarkId(sessionId);
+  };
+
+  const handleStartRetry = (topicName, goalCue) => {
+    if (topicName) setPracticeTopic(topicName);
+    setPinnedGoal(goalCue || "");
+    jumpTo("studio");
+  };
+
+  const handleLoadDrill = (drill) => {
+    if (!drill) return;
+    setPracticeTopic(drill.topicSlug || drill.title);
+    setPinnedGoal(`${drill.title}: ${drill.goal}`);
+    jumpTo("studio");
+  };
 
   const recorder = useRecorder({
     metadata: {
@@ -1354,9 +1457,9 @@ function Studio({ user, onUserChange }) {
     onComplete: persistCompletedSession,
   });
   const { recording, isPaused, pauseCount, audioStream, audioURL, transcript, language, duration, isAnalyzing, error, startRecording, pauseRecording, resumeRecording, stopRecording, analyzeFile } = recorder;
-  const report = lastSavedReport && !recording && !isAnalyzing
-    ? lastSavedReport
-    : buildReport({ transcript, duration, language, pauseCount });
+  const report = lastSavedSession?.report && !recording && !isAnalyzing
+    ? lastSavedSession.report
+    : buildReport({ transcript, duration, language, pauseCount, topic: practiceTopic });
   const hasTake = Boolean(transcript);
   const status = recording ? (isPaused ? "RECORDING PAUSED" : "LISTENING LIVE") : isAnalyzing ? (wasmStatus || "WASM ANALYZING") : hasTake ? "TAKE COMPLETE" : "STUDIO READY";
   const downloadText = () => downloadFile(transcript, "ora-voice-note.txt", "text/plain;charset=utf-8");
@@ -1401,6 +1504,12 @@ function Studio({ user, onUserChange }) {
               {idx + 1}. {t}
             </button>
           ))}
+        </div>
+      )}
+      {pinnedGoal && (
+        <div className="pinned-goal-banner">
+          <span><strong>ACTIVE PRACTICE TARGET:</strong> {pinnedGoal}</span>
+          <button type="button" onClick={() => setPinnedGoal("")} aria-label="Dismiss target"><FiX /></button>
         </div>
       )}
       <div className="studio-stage">
@@ -1458,6 +1567,25 @@ function Studio({ user, onUserChange }) {
       </div>
     </Reveal>
     {hasTake && <Reveal className="report-focus" delay={0.08}><div><span>YOUR NEXT FOCUS</span><h3>{report.focus.title}</h3><p>{report.focus.detail}</p><b>{report.focus.cue}</b></div><ReportGraph report={report} onSeek={(time) => setSeekTime(time)} /></Reveal>}
+    {hasTake && lastSavedSession && (
+      <Reveal delay={0.09}>
+        <AccentHeatmapPanel
+          session={lastSavedSession}
+          onRunDeepScan={async (target, onProgress) => {
+            const updated = await runDeepAccentScanForSession(target, onProgress);
+            setLastSavedSession(updated);
+            refreshRoom();
+          }}
+        />
+      </Reveal>
+    )}
+    <SoloImprovementCoach
+      sessions={soloSessions}
+      benchmarkId={benchmarkId}
+      onToggleBenchmark={handleToggleBenchmark}
+      onStartRetry={handleStartRetry}
+      onLoadDrill={handleLoadDrill}
+    />
     <div className="coach-quote-wrap"><Reveal className="coach-quote"><span className="quote-index">A SMALL NOTE FOR YOUR NEXT TAKE</span><div><p>{hasTake ? report.focus.detail : "You don’t need to become a different kind of speaker. You only need a room where you can hear yourself."}</p><span>— ORA COACH</span></div></Reveal><Reveal className="take-stack" delay={0.1}><div className="take-card take-back"><span>PAUSE COUNT</span><b>{hasTake ? `${pauseCount} BEAT${pauseCount === 1 ? "" : "S"}` : "MAKE SPACE"}</b><small>Pauses are part of the delivery.</small></div><div className="take-card take-front"><span>YOUR LATEST</span><b>{hasTake ? "NEW VOICE NOTE" : "WAITING FOR YOU"}</b><small>{hasTake ? `${report.words} words / ${formatDuration(duration)}` : "One tap away"}</small><FiPlay /></div></Reveal></div>
     {user.role === "leader" && <RoomInbox room={room} sessions={roomSessions} onSessionUpdated={refreshRoom} />}
   </section>;
@@ -2795,15 +2923,27 @@ function AnalystDashboard({ user }) {
           finalTranscript = `Audio take recorded from ${file.name}. Acoustically tracked across ${Math.round(finalDuration)} seconds of continuous spoken delivery.`;
         }
 
-        // Build authentic report with full 50-mark standard criteria
+        const rawWords = finalTranscript ? finalTranscript.split(/\s+/).filter(Boolean).length : 0;
+        const [envelope, prosody] = await Promise.all([
+          extractAmplitudeEnvelope(file, 70).catch(() => null),
+          analyzeProsodyFromAudio(file, rawWords).catch(() => null),
+        ]);
+        const accentAnalysis = buildTier1AccentProfile(finalTranscript, prosody);
+
+        // Build authentic deterministic report with prosody, accent & full 50-mark + Brown 2001 criteria
         const report = buildReport({
           transcript: finalTranscript,
           duration: finalDuration,
           language: response.language || "Detected automatically",
           pauseCount: response.pauseCountFromChunks || Math.max(1, Math.round(finalDuration / 7)),
+          envelope,
+          prosody,
+          accentAnalysis,
+          topic: parsed.topic,
         });
 
         report.focus.title = parsed.displayName.toUpperCase();
+        report.accentAnalysis = accentAnalysis;
 
         const baseSession = {
           id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -2817,6 +2957,8 @@ function AnalystDashboard({ user }) {
           transcript: finalTranscript,
           language: response.language || "en",
           duration: finalDuration,
+          prosody,
+          accentAnalysis,
           statsLocked: true,
           report,
         };
@@ -3343,6 +3485,13 @@ function AnalystDashboard({ user }) {
           </button>
           <button
             type="button"
+            className={`tab-btn ${activeTab === "patterns" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("patterns")}
+          >
+            <FiCpu /> PATTERNS &amp; DRILLS
+          </button>
+          <button
+            type="button"
             className={`tab-btn ${activeTab === "trends" ? "is-active" : ""}`}
             onClick={() => setActiveTab("trends")}
           >
@@ -3539,19 +3688,25 @@ function AnalystDashboard({ user }) {
                                 <strong>{draftTotal} / 50</strong>
                               </div>
                               <div className="teacher-sliders-grid">
-                                {PILLARS.map((pillar) => (
-                                  <label key={pillar} className="teacher-pillar-input">
-                                    <span>{pillar.toUpperCase()}</span>
-                                    <input
-                                      type="range"
-                                      min="1"
-                                      max="10"
-                                      value={draft[pillar]}
-                                      onChange={(e) => updateDraftPillar(session, pillar, e.target.value)}
-                                    />
-                                    <b>{draft[pillar]}/10</b>
-                                  </label>
-                                ))}
+                                {PILLARS.map((pillar) => {
+                                  const brownLevel = Math.max(1, Math.min(5, Math.ceil(Number(draft[pillar] || 1) / 2)));
+                                  const brownKey = pillar === "coherence" ? "comprehension" : pillar;
+                                  const brownDesc = BROWN_RUBRIC_DESCRIPTORS[brownKey]?.[brownLevel] || "";
+                                  return (
+                                    <label key={pillar} className="teacher-pillar-input" title={`Brown (2001) Level ${brownLevel}/5: ${brownDesc}`}>
+                                      <span>{pillar.toUpperCase()}</span>
+                                      <input
+                                        type="range"
+                                        min="1"
+                                        max="10"
+                                        value={draft[pillar]}
+                                        onChange={(e) => updateDraftPillar(session, pillar, e.target.value)}
+                                      />
+                                      <b>{draft[pillar]}/10 <small>(Brown L{brownLevel})</small></b>
+                                      <small className="brown-hint-text">{brownDesc}</small>
+                                    </label>
+                                  );
+                                })}
                               </div>
                               <div className="teacher-remark-row">
                                 <input
@@ -3571,6 +3726,16 @@ function AnalystDashboard({ user }) {
                             </div>
                           );
                         })()}
+
+                        {/* Accent & Pronunciation Intelligence Heatmap */}
+                        <AccentHeatmapPanel
+                          session={session}
+                          compact
+                          onRunDeepScan={async (target, onProgress) => {
+                            await runDeepAccentScanForSession(target, onProgress);
+                            await refresh();
+                          }}
+                        />
 
                         {/* Reworked Report Graph */}
                         <div className="take-graph-wrap">
@@ -3738,10 +3903,45 @@ function AnalystDashboard({ user }) {
                     <span>AI STUDENT REMARK</span>
                     <p>{sg.remark}</p>
                   </div>
+
+                  {(() => {
+                    const studentPatterns = analyzePatternHistory(sg.takes);
+                    if (!studentPatterns.length) return null;
+                    return (
+                      <div className="student-pattern-chips">
+                        {studentPatterns.slice(0, 4).map((pat) => (
+                          <span key={pat.id} className={`pattern-status-tag is-${pat.status.toLowerCase()}`} title={pat.detail}>
+                            {pat.label} · {pat.status}
+                          </span>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </article>
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Tab: Cohort Speech Patterns, Teacher ML Transparency & Adaptive Class Drills */}
+      {activeTab === "patterns" && (
+        <div className="analyst-tab-content">
+          <TeacherPatternsPanel
+            sessions={sessions}
+            teacherModel={teacherModel}
+            cloudRooms={cloudRooms}
+            selectedRoomCode={roomFilter}
+            onAssignDrillToRoom={(code, drillTopic) => {
+              const roomObj = cloudRooms.find((r) => r.code === code);
+              const existing = Array.isArray(roomObj?.topics) ? roomObj.topics : [];
+              const nextTopics = existing.includes(drillTopic) ? existing : [...existing, drillTopic];
+              updateRoomTopics(code, nextTopics);
+              setGradeToast(`Assigned "${drillTopic}" to Room ${code}.`);
+              setTimeout(() => setGradeToast(""), 4500);
+              refresh();
+            }}
+          />
         </div>
       )}
 

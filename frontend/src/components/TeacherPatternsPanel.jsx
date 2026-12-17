@@ -1,0 +1,144 @@
+import { FiBookOpen, FiCpu, FiPlusCircle, FiSliders, FiUsers, FiZap } from "react-icons/fi";
+import { buildCohortPatternReport } from "../utils/patternEngine";
+import { explainTeacherModelWeights } from "../utils/teacherCalibrator";
+import { generateDrillForPattern } from "../utils/drillGenerator";
+
+export default function TeacherPatternsPanel({
+  sessions = [],
+  teacherModel = null,
+  cloudRooms = [],
+  selectedRoomCode = "ALL",
+  onAssignDrillToRoom,
+}) {
+  const cohortReport = buildCohortPatternReport(sessions);
+  const modelExplanation = explainTeacherModelWeights(teacherModel);
+
+  const targetRoom =
+    selectedRoomCode && selectedRoomCode !== "ALL"
+      ? cloudRooms.find((r) => r.code === selectedRoomCode)
+      : cloudRooms[0] || null;
+
+  return (
+    <div className="teacher-patterns-shell">
+      <div className="trends-tab-header">
+        <span className="eyebrow"><i /> CLASSROOM PATTERN DISCOVERY &amp; ADAPTIVE DRILLS</span>
+        <h3>COHORT SPEECH PATTERNS &amp; 10-MINUTE LESSON PLAN</h3>
+        <p>
+          Aggregates recurring accent, grammar, filler, and pacing habits across all {cohortReport.totalStudents} student{cohortReport.totalStudents === 1 ? "" : "s"} to pinpoint shared bottlenecks and auto-generate targeted classroom drills.
+        </p>
+      </div>
+
+      {/* Teacher Grading Pattern Transparency Card */}
+      <div className="teacher-transparency-card">
+        <div className="transparency-head">
+          <span className="eyebrow"><i /> TEACHER GRADING PATTERN TRANSPARENCY (RIDGE ML)</span>
+          <span className={`ml-status-badge ${modelExplanation.ready ? "is-calibrated" : ""}`}>
+            <FiSliders /> {modelExplanation.ready ? "CALIBRATED" : "COLLECTING GRADES"}
+          </span>
+        </div>
+        <p className="transparency-summary">{modelExplanation.summary}</p>
+        {modelExplanation.topDrivers.length > 0 && (
+          <div className="driver-bars-row">
+            {modelExplanation.topDrivers.map((d) => (
+              <div key={d.label} className="driver-bar-item">
+                <div className="driver-bar-label">
+                  <span>{d.label}</span>
+                  <b>{d.sharePct}%</b>
+                </div>
+                <div className="driver-track">
+                  <div className="driver-fill" style={{ width: `${Math.min(100, d.sharePct * 2)}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {cohortReport.hotspots.length === 0 ? (
+        <div className="analyst-empty-state">
+          <FiCpu className="empty-icon" />
+          <span>NO RECURRING CLASS PATTERNS FLAGGED YET</span>
+          <p>Ingest a folder or sync room takes to detect shared accent, grammar, and pacing bottlenecks across the class.</p>
+        </div>
+      ) : (
+        <div className="cohort-patterns-grid">
+          {/* Left: Shared Class Hotspots */}
+          <div className="cohort-hotspots-col">
+            <div className="solo-subhead">
+              <FiUsers /> SHARED CLASS HOTSPOTS ({cohortReport.hotspots.length})
+            </div>
+            <div className="hotspot-cards-list">
+              {cohortReport.hotspots.map((h) => {
+                const drill = generateDrillForPattern(h);
+                return (
+                  <article key={h.id} className="hotspot-card">
+                    <div className="hotspot-top">
+                      <div>
+                        <small>{h.category.toUpperCase()}</small>
+                        <h4>{h.label}</h4>
+                      </div>
+                      <div className="hotspot-pct-badge">
+                        <strong>{h.affectedPct}%</strong>
+                        <small>{h.studentCount}/{cohortReport.totalStudents} STUDENTS</small>
+                      </div>
+                    </div>
+                    <p className="hotspot-detail">{h.detail}</p>
+                    <div className="hotspot-foot">
+                      <span>Topics: {h.topics.slice(0, 3).join(", ")}</span>
+                      {targetRoom && onAssignDrillToRoom && (
+                        <button
+                          type="button"
+                          className="nxm-jump-btn"
+                          onClick={() => onAssignDrillToRoom(targetRoom.code, drill.topicSlug)}
+                          title={`Add "${drill.topicSlug}" to Room ${targetRoom.code}'s N topics`}
+                        >
+                          <FiPlusCircle /> ASSIGN TO ROOM {targetRoom.code}
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Right: Auto-Generated 10-Minute Classroom Lesson Plan */}
+          <div className="cohort-lesson-col">
+            <div className="solo-subhead">
+              <FiBookOpen /> AUTO-GENERATED 10-MINUTE REMEDIATION PLAN
+            </div>
+            <div className="lesson-steps-list">
+              {cohortReport.lessonPlan.map((step) => (
+                <div key={step.step} className="lesson-step-card">
+                  <div className="lesson-step-head">
+                    <span className="step-num">STEP 0{step.step} · {step.minutes}</span>
+                    <strong>{step.focus}</strong>
+                    <small>{step.affectedPct}% of class</small>
+                  </div>
+                  <p>{step.activity}</p>
+                </div>
+              ))}
+            </div>
+            {cohortReport.hotspots[0] && (() => {
+              const topDrill = generateDrillForPattern(cohortReport.hotspots[0]);
+              return (
+                <div className="class-drill-preview">
+                  <div className="solo-subhead">
+                    <FiZap /> RECOMMENDED CLASS WARM-UP SCRIPT
+                  </div>
+                  <strong>{topDrill.title}</strong>
+                  <p>{topDrill.goal}</p>
+                  <ol className="drill-steps">
+                    {topDrill.practiceLines.map((line, i) => (
+                      <li key={i}>{line}</li>
+                    ))}
+                  </ol>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

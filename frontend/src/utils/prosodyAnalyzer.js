@@ -1,0 +1,234 @@
+const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+
+function percentile(sortedArr, p) {
+  if (!sortedArr.length) return 0;
+  const idx = clamp(Math.floor((sortedArr.length - 1) * p), 0, sortedArr.length - 1);
+  return sortedArr[idx];
+}
+
+// Autocorrelation F0 detector for a single speech frame (85 Hz - 320 Hz)
+function detectFramePitch(frame, sampleRate) {
+  const n = frame.length;
+  let energy = 0;
+  for (let i = 0; i < n; i++) energy += frame[i] * frame[i];
+  const rms = Math.sqrt(energy / n);
+  if (rms < 0.015) return { voiced: false, f0: 0, rms };
+
+  const minLag = Math.floor(sampleRate / 320);
+  const maxLag = Math.min(Math.floor(sampleRate / 85), n - 1);
+
+  let bestLag = -1;
+  let bestCorr = 0;
+
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let corr = 0;
+    let normA = 0;
+    let normB = 0;
+    const len = n - lag;
+    for (let i = 0; i < len; i++) {
+      const a = frame[i];
+      const b = frame[i + lag];
+      corr += a * b;
+      normA += a * a;
+      normB += b * b;
+    }
+    const denom = Math.sqrt(normA * normB) || 1;
+    const normCorr = corr / denom;
+    if (normCorr > bestCorr) {
+      bestCorr = normCorr;
+      bestLag = lag;
+    }
+  }
+
+  if (bestCorr >= 0.55 && bestLag > 0) {
+    return { voiced: true, f0: sampleRate / bestLag, rms };
+  }
+  return { voiced: false, f0: 0, rms };
+}
+
+export function analyzeProsodyFromBuffer(samples, sampleRate = 16000, durationSec = 0, wordCount = 0) {
+  if (!samples || samples.length < 400) {
+    return estimateProsodyFallback(durationSec, wordCount, 0, null);
+  }
+
+  const actualDuration = durationSec > 0 ? durationSec : samples.length / sampleRate;
+  const frameSize = Math.floor(sampleRate * 0.04); // 40 ms
+  const hopSize = Math.floor(sampleRate * 0.02);   // 20 ms
+  const f0Values = [];
+  const rmsValues = [];
+  let voicedFrames = 0;
+  let totalFrames = 0;
+
+  // Limit processing budget on very long recordings by stepping cleanly
+  const maxFrames = 3500;
+  const rawFrameCount = Math.max(1, Math.floor((samples.length - frameSize) / hopSize));
+  const frameStep = Math.max(1, Math.ceil(rawFrameCount / maxFrames));
+
+  for (let idx = 0; idx < rawFrameCount; idx += frameStep) {
+    const start = idx * hopSize;
+    const frame = samples.subarray(start, start + frameSize);
+    const { voiced, f0, rms } = detectFramePitch(frame, sampleRate);
+    totalFrames++;
+    rmsValues.push(rms);
+    if (rms >= 0.015) voicedFrames++;
+    if (voiced && f0 >= 85 && f0 <= 320) {
+      f0Values.push(f0);
+    }
+  }
+
+  const speechRatio = totalFrames > 0 ? clamp(voicedFrames / totalFrames, 0.25, 0.98) : 0.72;
+  const speakingTimeSec = Math.max(1, actualDuration * speechRatio);
+  const articulationWpm = wordCount > 0 ? Math.round(wordCount / (speakingTimeSec / 60)) : 0;
+
+  // Pitch distribution & intonation range in semitones
+  const sortedF0 = [...f0Values].sort((a, b) => a - b);
+  const meanPitchHz = f0Values.length
+    ? Math.round(f0Values.reduce((a, b) => a + b, 0) / f0Values.length)
+    : 155;
+  const p10 = percentile(sortedF0, 0.1) || meanPitchHz * 0.88;
+  const p90 = percentile(sortedF0, 0.9) || meanPitchHz * 1.15;
+  const pitchRangeSemitones = sortedF0.length >= 6 && p10 > 0
+    ? Math.round(12 * Math.log2(Math.max(p90, p10 + 1) / p10) * 10) / 10
+    : 4.2;
+
+  const pitchVariance = f0Values.length
+    ? f0Values.reduce((sum, f) => sum + (f - meanPitchHz) ** 2, 0) / f0Values.length
+    : 0;
+  const pitchStdHz = Math.round(Math.sqrt(pitchVariance) * 10) / 10;
+
+  // Rhythm nPVI proxy from inter-peak energy intervals (syllable nuclei approximation)
+  const peakIndices = [];
+  const avgRms = rmsValues.reduce((a, b) => a + b, 0) / (rmsValues.length || 1);
+  const peakThresh = Math.max(0.02, avgRms * 1.15);
+  for (let i = 1; i < rmsValues.length - 1; i++) {
+    if (
+      rmsValues[i] > peakThresh &&
+      rmsValues[i] > rmsValues[i - 1] &&
+      rmsValues[i] >= rmsValues[i + 1]
+    ) {
+      if (!peakIndices.length || i - peakIndices[peakIndices.length - 1] >= 4) {
+        peakIndices.push(i);
+      }
+    }
+  }
+
+  const intervals = [];
+  for (let i = 1; i < peakIndices.length; i++) {
+    const dt = (peakIndices[i] - peakIndices[i - 1]) * (hopSize * frameStep) / sampleRate;
+    if (dt >= 0.08 && dt <= 1.2) intervals.push(dt);
+  }
+
+  let npvi = 42;
+  if (intervals.length >= 4) {
+    let sum = 0;
+    for (let i = 0; i < intervals.length - 1; i++) {
+      const d1 = intervals[i];
+      const d2 = intervals[i + 1];
+      sum += Math.abs(d1 - d2) / ((d1 + d2) / 2);
+    }
+    npvi = Math.round((100 * sum) / (intervals.length - 1));
+  }
+
+  // Energy modulation (coefficient of variation across active frames)
+  const activeRms = rmsValues.filter((r) => r >= 0.012);
+  const activeMean = activeRms.reduce((a, b) => a + b, 0) / (activeRms.length || 1);
+  const activeStd = Math.sqrt(
+    activeRms.reduce((s, r) => s + (r - activeMean) ** 2, 0) / (activeRms.length || 1)
+  );
+  const energyModulation = activeMean > 0 ? Math.round((activeStd / activeMean) * 100) / 100 : 0.45;
+
+  // Ending pitch contour (last 15% vs middle)
+  let endingContour = "balanced";
+  if (f0Values.length >= 12) {
+    const tailLen = Math.max(3, Math.floor(f0Values.length * 0.15));
+    const tailMean = f0Values.slice(-tailLen).reduce((a, b) => a + b, 0) / tailLen;
+    if (tailMean > meanPitchHz * 1.07) endingContour = "rising";
+    else if (tailMean < meanPitchHz * 0.93) endingContour = "falling";
+  }
+
+  const intonationClass =
+    pitchRangeSemitones < 2.8
+      ? "monotone"
+      : pitchRangeSemitones >= 6.2
+      ? "expressive"
+      : "balanced";
+
+  const rhythmProfile =
+    npvi < 38
+      ? "syllable-timed"
+      : npvi > 54
+      ? "high-contrast stress-timed"
+      : "stress-timed";
+
+  return {
+    measured: true,
+    meanPitchHz,
+    pitchStdHz,
+    pitchRangeSemitones,
+    intonationClass,
+    endingContour,
+    speechRatio: Math.round(speechRatio * 100) / 100,
+    articulationWpm,
+    rhythmNpvi: clamp(npvi, 18, 85),
+    rhythmProfile,
+    energyModulation: clamp(energyModulation, 0.1, 1.5),
+  };
+}
+
+export function estimateProsodyFallback(durationSec = 0, wordCount = 0, pauseCount = 0, envelopePoints = null) {
+  const dur = Math.max(1, Number(durationSec || 10));
+  const speechRatio = clamp(1 - Math.min(0.45, (pauseCount * 0.8) / dur), 0.55, 0.92);
+  const articulationWpm = wordCount > 0 ? Math.round(wordCount / ((dur * speechRatio) / 60)) : 0;
+
+  let energyModulation = 0.42;
+  if (Array.isArray(envelopePoints) && envelopePoints.length > 4) {
+    const rmsVals = envelopePoints.map((p) => Number(p.rms || 0.2));
+    const mean = rmsVals.reduce((a, b) => a + b, 0) / rmsVals.length;
+    const std = Math.sqrt(rmsVals.reduce((s, r) => s + (r - mean) ** 2, 0) / rmsVals.length);
+    energyModulation = mean > 0 ? clamp(Math.round((std / mean) * 100) / 100, 0.15, 1.1) : 0.42;
+  }
+
+  const pitchRangeSemitones = Math.round(clamp(3.2 + energyModulation * 4.5, 2.2, 8.5) * 10) / 10;
+  return {
+    measured: false,
+    meanPitchHz: 155,
+    pitchStdHz: Math.round(pitchRangeSemitones * 4.5),
+    pitchRangeSemitones,
+    intonationClass: pitchRangeSemitones < 2.8 ? "monotone" : pitchRangeSemitones >= 6.0 ? "expressive" : "balanced",
+    endingContour: "balanced",
+    speechRatio: Math.round(speechRatio * 100) / 100,
+    articulationWpm,
+    rhythmNpvi: 44,
+    rhythmProfile: "stress-timed",
+    energyModulation,
+  };
+}
+
+export async function analyzeProsodyFromAudio(blobOrFile, wordCount = 0) {
+  if (!blobOrFile || typeof window === "undefined") {
+    return estimateProsodyFallback(0, wordCount, 0, null);
+  }
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) {
+    return estimateProsodyFallback(0, wordCount, 0, null);
+  }
+
+  const ctx = new AudioCtx();
+  try {
+    const ab = await blobOrFile.arrayBuffer();
+    const decoded = await ctx.decodeAudioData(ab.slice(0));
+    const dur = Number.isFinite(decoded.duration) ? decoded.duration : 0;
+    const targetRate = 16000;
+    const offline = new OfflineAudioContext(1, Math.max(1, Math.ceil(dur * targetRate)), targetRate);
+    const src = offline.createBufferSource();
+    src.buffer = decoded;
+    src.connect(offline.destination);
+    src.start(0);
+    const rendered = await offline.startRendering();
+    return analyzeProsodyFromBuffer(rendered.getChannelData(0), targetRate, dur, wordCount);
+  } catch {
+    return estimateProsodyFallback(0, wordCount, 0, null);
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
