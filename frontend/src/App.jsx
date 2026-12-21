@@ -1554,6 +1554,102 @@ function Studio({ user, onUserChange }) {
     jumpTo("studio");
   };
 
+  const loadSoloSampleTakes = async () => {
+    const samples = [
+      {
+        topic: "Product Pitch",
+        transcript: "Um good morning everyone. Actually our app is very good and very nice because he don't waste time when teams practice speaking. Um basically it listens locally and shows clear things to improve.",
+        duration: 21,
+        pauseCount: 3,
+        prosody: {
+          pitchRangeSemitones: 5.2,
+          intonationClass: "moderate",
+          rhythmNpvi: 44,
+          rhythmProfile: "syllable-timed",
+          speechRatio: 0.72,
+          articulationWpm: 118,
+          snrDb: 16.5,
+          audioQuality: "clean",
+          temporalSegments: { opening: 0.085, middle: 0.072, closing: 0.052, energyFadePct: -39 },
+        },
+        offsetMs: 2 * 86400000,
+      },
+      {
+        topic: "Product Pitch",
+        transcript: "Good morning everyone. Today I want to introduce our lightweight speech coach that runs entirely inside your browser. Moreover, it measures pacing, vocal variety, and grammar without uploading private practice audio to any cloud server.",
+        duration: 18,
+        pauseCount: 2,
+        prosody: {
+          pitchRangeSemitones: 9.4,
+          intonationClass: "expressive",
+          rhythmNpvi: 52,
+          rhythmProfile: "mixed-rhythm",
+          speechRatio: 0.8,
+          articulationWpm: 145,
+          snrDb: 20.1,
+          audioQuality: "clean",
+          temporalSegments: { opening: 0.086, middle: 0.085, closing: 0.081, energyFadePct: -6 },
+        },
+        offsetMs: 3600000,
+      },
+    ];
+
+    let latest = null;
+    for (const s of samples) {
+      const words = s.transcript.split(/\s+/).filter(Boolean);
+      const step = s.duration / Math.max(1, words.length);
+      const wordTimestamps = words.map((w, idx) => ({
+        word: w,
+        start: Number((idx * step).toFixed(2)),
+        end: Number(((idx + 0.9) * step).toFixed(2)),
+      }));
+      const accentAnalysis = buildTier1AccentProfile(s.transcript, s.prosody, wordTimestamps);
+      const wasmGrammarLints = await lintSpokenGrammar(
+        s.transcript,
+        accentAnalysis.detectedAccent?.primary || "international"
+      ).catch(() => null);
+      const rep = buildReport({
+        transcript: s.transcript,
+        duration: s.duration,
+        language: "en",
+        pauseCount: s.pauseCount,
+        prosody: s.prosody,
+        accentAnalysis,
+        wasmGrammarLints,
+        topic: s.topic,
+      });
+      rep.focus.title = s.topic.toUpperCase();
+      rep.accentAnalysis = accentAnalysis;
+      rep.wordTimestamps = wordTimestamps;
+
+      const payload = {
+        id: `solo-sample-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: new Date(Date.now() - s.offsetMs).toISOString(),
+        userId: user.id,
+        userName: user.name,
+        userRole: user.role,
+        roomCode: null,
+        topic: s.topic,
+        name: s.topic,
+        duration: s.duration,
+        transcript: s.transcript,
+        language: "en",
+        pauseCount: s.pauseCount,
+        prosody: s.prosody,
+        accentAnalysis,
+        wordTimestamps,
+        statsLocked: true,
+        aiEvaluation: rep.evaluation,
+        report: rep,
+      };
+      saveSession(payload);
+      latest = payload;
+    }
+    if (latest) setLastSavedSession(latest);
+    refreshRoom();
+    window.dispatchEvent(new Event("storage"));
+  };
+
   const recorder = useRecorder({
     metadata: {
       roomCode: user.role === "participant" ? user.activeRoomCode : "",
@@ -1697,13 +1793,25 @@ function Studio({ user, onUserChange }) {
         />
       </Reveal>
     )}
-    <SoloImprovementCoach
-      sessions={soloSessions}
-      benchmarkId={benchmarkId}
-      onToggleBenchmark={handleToggleBenchmark}
-      onStartRetry={handleStartRetry}
-      onLoadDrill={handleLoadDrill}
-    />
+    {soloSessions.length === 0 ? (
+      <div className="solo-sample-banner">
+        <div>
+          <span className="eyebrow"><i /> LOCAL SELF-IMPROVEMENT COACH (100% PRIVATE)</span>
+          <p>Record your first take above — or load 2 local sample takes to preview Temporal Flow, Crutch-Word Upgrades, and 60s Drills.</p>
+        </div>
+        <button type="button" className="tool-action-btn" onClick={loadSoloSampleTakes}>
+          <FiActivity /> PREVIEW WITH 2 SAMPLE TAKES
+        </button>
+      </div>
+    ) : (
+      <SoloImprovementCoach
+        sessions={soloSessions}
+        benchmarkId={benchmarkId}
+        onToggleBenchmark={handleToggleBenchmark}
+        onStartRetry={handleStartRetry}
+        onLoadDrill={handleLoadDrill}
+      />
+    )}
     <div className="coach-quote-wrap"><Reveal className="coach-quote"><span className="quote-index">A SMALL NOTE FOR YOUR NEXT TAKE</span><div><p>{hasTake ? report.focus.detail : "You don’t need to become a different kind of speaker. You only need a room where you can hear yourself."}</p><span>— ORA COACH</span></div></Reveal><Reveal className="take-stack" delay={0.1}><div className="take-card take-back"><span>PAUSE COUNT</span><b>{hasTake ? `${pauseCount} BEAT${pauseCount === 1 ? "" : "S"}` : "MAKE SPACE"}</b><small>Pauses are part of the delivery.</small></div><div className="take-card take-front"><span>YOUR LATEST</span><b>{hasTake ? "NEW VOICE NOTE" : "WAITING FOR YOU"}</b><small>{hasTake ? `${report.words} words / ${formatDuration(duration)}` : "One tap away"}</small><FiPlay /></div></Reveal></div>
     {user.role === "leader" && <RoomInbox room={room} sessions={roomSessions} onSessionUpdated={refreshRoom} />}
   </section>;
