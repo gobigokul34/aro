@@ -11,11 +11,17 @@ export default function AudioPlayer({ src, onTimeUpdate, externalSeekTime, class
   const [isMuted, setIsMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
 
-  // Handle external seek requests (e.g. clicking on the Amplitude Envelope graph)
+  // Handle external seek requests (e.g. clicking on Amplitude Envelope or Heatmap words)
   useEffect(() => {
-    if (externalSeekTime !== undefined && externalSeekTime !== null && audioRef.current) {
-      audioRef.current.currentTime = externalSeekTime;
-      setCurrentTime(externalSeekTime);
+    if (externalSeekTime === undefined || externalSeekTime === null || !audioRef.current) return;
+    const targetTime = typeof externalSeekTime === "object" ? Number(externalSeekTime.time) : Number(externalSeekTime);
+    const shouldPlay = typeof externalSeekTime === "object" ? Boolean(externalSeekTime.play) : false;
+    if (!Number.isFinite(targetTime)) return;
+    const clamped = Math.max(0, targetTime);
+    audioRef.current.currentTime = clamped;
+    setCurrentTime(clamped);
+    if (shouldPlay && src) {
+      audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
     }
   }, [externalSeekTime]);
 

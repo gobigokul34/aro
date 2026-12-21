@@ -63,6 +63,7 @@ export default function useRecorder({ metadata = {}, onComplete } = {}) {
         language: result.language || "Detected automatically",
         duration: knownDuration || Number(result.duration) || 0,
         pauseCount: effectivePauses,
+        wordTimestamps: Array.isArray(result.wordTimestamps) ? result.wordTimestamps : [],
       };
 
       setTranscript(session.transcript);

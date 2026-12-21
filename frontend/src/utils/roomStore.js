@@ -298,6 +298,7 @@ function mapCloudSession(d) {
     pauseCount: d.pause_count,
     features: d.features || {},
     report: d.report || {},
+    wordTimestamps: d.report?.wordTimestamps || [],
     prosody: d.report?.prosody || null,
     accentAnalysis: d.report?.accentAnalysis || null,
     aiEvaluation: d.ai_evaluation || d.report?.evaluation || {},

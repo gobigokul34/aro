@@ -7,6 +7,7 @@ export default function AccentHeatmapPanel({
   session,
   onRunDeepScan,
   onAccentConfigChange,
+  onSeekWord,
   compact = false,
 }) {
   const [scanning, setScanning] = useState(false);
@@ -17,7 +18,7 @@ export default function AccentHeatmapPanel({
   const prosody = session.prosody || session.report?.prosody || null;
   const analysis =
     session.accentAnalysis ||
-    buildTier1AccentProfile(session.transcript || "", prosody);
+    buildTier1AccentProfile(session.transcript || "", prosody, session.wordTimestamps);
 
   const detected = analysis.detectedAccent || session.report?.detectedAccent || null;
   const accentOverride = session.accentOverride || null;
@@ -187,7 +188,7 @@ export default function AccentHeatmapPanel({
         </div>
       )}
 
-      {/* Prosody & Rhythm Mini Strip */}
+      {/* Prosody, Rhythm & SNR Audio Quality Strip */}
       {prosody && (
         <div className="prosody-metrics-row">
           <span className="prosody-chip">
@@ -199,33 +200,66 @@ export default function AccentHeatmapPanel({
           <span className="prosody-chip">
             ARTICULATION: <b>{prosody.articulationWpm || session.report?.wpm || 0} WPM</b> · {Math.round((prosody.speechRatio || 0.72) * 100)}% voiced
           </span>
+          {typeof prosody.snrDb === "number" && (
+            <span className={`prosody-chip snr-chip is-${prosody.audioQuality || "clean"}`}>
+              MIC SNR: <b>{prosody.snrDb} dB</b> ({prosody.audioQuality === "noisy" ? "NOISY — FAIRNESS PROTECTED" : (prosody.audioQuality || "clean").toUpperCase()})
+            </span>
+          )}
+          {session.report?.diagnostics?.grammarEngine === "harper-wasm" && (
+            <span className="prosody-chip is-wasm-tag">
+              GRAMMAR: <b>HARPER RUST-WASM</b>
+            </span>
+          )}
         </div>
       )}
 
-      {/* Word-level Clarity & Accent Heatmap */}
-      {analysis.wordHeatmap?.length > 0 && (
-        <div className="accent-heatmap-box">
-          <div className="heatmap-legend">
-            <span>WORD-LEVEL CLARITY HEATMAP (HOVER FOR IPA{isDeep ? " & ACOUSTIC HEARD" : ""})</span>
-            <div className="legend-dots">
-              <span className="dot-clear">CLEAR</span>
-              <span className="dot-accented">ACCENTED (INTELLIGIBLE)</span>
-              <span className="dot-check">CHECK ARTICULATION</span>
+      {/* Word-level Clarity & Accent Heatmap (Click any word to jump audio!) */}
+      {analysis.wordHeatmap?.length > 0 && (() => {
+        const canSeek = Boolean(onSeekWord && hasAudio);
+        return (
+          <div className="accent-heatmap-box">
+            <div className="heatmap-legend">
+              <span>
+                WORD CLARITY HEATMAP {canSeek ? "(CLICK ANY WORD TO REPLAY)" : "(HOVER FOR IPA)"}
+              </span>
+              <div className="legend-dots">
+                <span className="dot-clear">CLEAR</span>
+                <span className="dot-accented">ACCENTED (INTELLIGIBLE)</span>
+                <span className="dot-check">CHECK ARTICULATION</span>
+              </div>
+            </div>
+            <div className="heatmap-words">
+              {analysis.wordHeatmap.map((w, idx) => {
+                const fallbackTs = Array.isArray(session.wordTimestamps) ? session.wordTimestamps[idx] : null;
+                const startSec = typeof w.start === "number" ? w.start : (typeof fallbackTs?.start === "number" ? fallbackTs.start : null);
+                const tip = `${w.word} ${w.ipa} · Clarity ${w.clarity}%${isDeep ? ` · Wav2Vec2 heard: "${w.acousticHeard}"` : ""}${canSeek && startSec !== null ? ` · Click to replay @ ${startSec}s` : ""}`;
+                if (canSeek && startSec !== null) {
+                  return (
+                    <button
+                      key={`${w.word}-${idx}`}
+                      type="button"
+                      className={`hm-word is-${w.status} is-clickable`}
+                      title={tip}
+                      onClick={() => onSeekWord(Math.max(0, startSec - 0.15))}
+                    >
+                      {w.word}
+                    </button>
+                  );
+                }
+                return (
+                  <span
+                    key={`${w.word}-${idx}`}
+                    className={`hm-word is-${w.status}`}
+                    title={tip}
+                  >
+                    {w.word}
+                  </span>
+                );
+              })}
             </div>
           </div>
-          <div className="heatmap-words">
-            {analysis.wordHeatmap.map((w, idx) => (
-              <span
-                key={`${w.word}-${idx}`}
-                className={`hm-word is-${w.status}`}
-                title={`${w.word} ${w.ipa} · Clarity ${w.clarity}%${isDeep ? ` · Wav2Vec2 heard: "${w.acousticHeard}"` : ""}`}
-              >
-                {w.word}
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Detected L1 Sound Markers */}
       {analysis.l1Patterns?.length > 0 ? (

@@ -36,6 +36,7 @@ import {
   FiEye,
   FiTag,
   FiCpu,
+  FiPrinter,
 } from "react-icons/fi";
 import useRecorder from "./hooks/useRecorder";
 import { formatDuration } from "./utils/analytics";
@@ -44,6 +45,8 @@ import { extractAmplitudeEnvelope, generateSyntheticEnvelope } from "./utils/amp
 import { analyzeProsodyFromAudio } from "./utils/prosodyAnalyzer";
 import { buildTier1AccentProfile } from "./utils/phonemeG2P";
 import { runDeepWasmAccentScan } from "./utils/accentAnalyzer";
+import { lintSpokenGrammar } from "./utils/grammarWasm";
+import { printStudentASLMarksheet } from "./utils/printMarksheet";
 import {
   getSoloBenchmarkId,
   setSoloBenchmarkId,
@@ -952,7 +955,7 @@ function ReportGraph({ report, compact = false, onSeek }) {
   );
 }
 
-function SessionAudio({ audioKey, audioUrl }) {
+function SessionAudio({ audioKey, audioUrl, externalSeekTime = null }) {
   const [source, setSource] = useState(audioUrl || "");
 
   useEffect(() => {
@@ -971,7 +974,7 @@ function SessionAudio({ audioKey, audioUrl }) {
     return () => { if (url) URL.revokeObjectURL(url); };
   }, [audioKey, audioUrl]);
 
-  return <AudioPlayer src={source} className="session-audio-player" />;
+  return <AudioPlayer src={source} externalSeekTime={externalSeekTime} className="session-audio-player" />;
 }
 
 function RoomControl({ user, room, roomSessions, onRoomChange, onUserChange }) {
@@ -1113,12 +1116,17 @@ async function retranscribeSessionWithOwnerWhisper(session, teacherModel = null,
 
   // Missing transcript fallback (weak phone uploaded audio-only): compute initial snapshot once
   const finalDuration = Number(session.duration) > 0 ? Number(session.duration) : (wasmResult.duration || 15);
-  let envelope = null;
-  try {
-    envelope = await extractAmplitudeEnvelope(audioBlob, 70);
-  } catch {
-    envelope = null;
-  }
+  const rawWords = cleanTranscript ? cleanTranscript.split(/\s+/).filter(Boolean).length : 0;
+  const [envelope, prosody] = await Promise.all([
+    extractAmplitudeEnvelope(audioBlob, 70).catch(() => null),
+    analyzeProsodyFromAudio(audioBlob, rawWords).catch(() => null),
+  ]);
+  const wordTimestamps = wasmResult.wordTimestamps || [];
+  const accentAnalysis = buildTier1AccentProfile(cleanTranscript, prosody, wordTimestamps);
+  const wasmGrammarLints = await lintSpokenGrammar(
+    cleanTranscript,
+    accentAnalysis.detectedAccent?.primary || "international"
+  ).catch(() => null);
 
   const rep = buildReport({
     transcript: cleanTranscript,
@@ -1126,13 +1134,22 @@ async function retranscribeSessionWithOwnerWhisper(session, teacherModel = null,
     language: wasmResult.language || "en",
     pauseCount: session.pauseCount || wasmResult.pauseCountFromChunks || 0,
     envelope,
+    prosody,
+    accentAnalysis,
+    wasmGrammarLints,
+    topic: session.topic || session.name || "",
   });
   rep.focus.title = (session.topic || session.name || "Speech Practice").toUpperCase();
+  rep.accentAnalysis = accentAnalysis;
+  rep.wordTimestamps = wordTimestamps;
 
   const tempSession = {
     ...session,
     transcript: cleanTranscript,
     duration: finalDuration,
+    prosody,
+    accentAnalysis,
+    wordTimestamps,
     report: rep,
   };
   const features = extractSpeechFeatures(tempSession);
@@ -1171,6 +1188,7 @@ function RoomInbox({ room, sessions, onSessionUpdated }) {
 function SessionDetail({ session, onSessionUpdated }) {
   const [whisperBusy, setWhisperBusy] = useState(false);
   const [whisperNote, setWhisperNote] = useState("");
+  const [seekTime, setSeekTime] = useState(null);
   const autoTriedRef = useRef(new Set());
   const report = session.report || buildReport(session);
   const ev = getEffectiveEvaluation(session);
@@ -1204,7 +1222,7 @@ function SessionDetail({ session, onSessionUpdated }) {
         <span>{session.userName || "SPEAKER TAKE"}</span>
         <strong>{report.focus.title}</strong>
       </div>
-      <SessionAudio audioKey={session.audioKey} audioUrl={session.audioUrl} />
+      <SessionAudio audioKey={session.audioKey} audioUrl={session.audioUrl} externalSeekTime={seekTime} />
       
       {ev && (
         <div className="evaluation-scorecard">
@@ -1227,10 +1245,11 @@ function SessionDetail({ session, onSessionUpdated }) {
         <p>{report.focus.detail}</p>
         <b>Cue: {report.focus.cue}</b>
       </div>
-      <ReportGraph report={report} compact />
+      <ReportGraph report={report} compact onSeek={(t) => setSeekTime({ time: t, play: true, nonce: Date.now() })} />
       <AccentHeatmapPanel
         session={session}
         compact
+        onSeekWord={(t) => setSeekTime({ time: t, play: true, nonce: Date.now() })}
         onRunDeepScan={async (target, onProgress) => {
           await runDeepAccentScanForSession(target, onProgress);
           onSessionUpdated?.();
@@ -1271,12 +1290,15 @@ function SessionDetail({ session, onSessionUpdated }) {
 async function updateSessionAccentScoring(session, { accentOverride = null, scoringMode = "native-fair", targetAccentId = null } = {}) {
   if (!session) return null;
   const prosody = session.prosody || session.report?.prosody || null;
-  const baseAccent = session.accentAnalysis || buildTier1AccentProfile(session.transcript || "", prosody);
+  const wordTimestamps = session.wordTimestamps || session.report?.wordTimestamps || [];
+  const baseAccent = session.accentAnalysis || buildTier1AccentProfile(session.transcript || "", prosody, wordTimestamps);
   const nextAccentAnalysis = {
     ...baseAccent,
     scoringMode,
     targetAccentId,
   };
+  const activeAccentId = accentOverride || nextAccentAnalysis.detectedAccent?.primary || "international";
+  const wasmGrammarLints = await lintSpokenGrammar(session.transcript || "", activeAccentId).catch(() => null);
 
   const rebuilt = buildReport({
     transcript: session.transcript || "",
@@ -1286,6 +1308,7 @@ async function updateSessionAccentScoring(session, { accentOverride = null, scor
     envelope: session.report?.envelopePoints || null,
     prosody,
     accentAnalysis: nextAccentAnalysis,
+    wasmGrammarLints,
     topic: session.topic || session.name || "",
     accentOverride,
     scoringMode,
@@ -1293,12 +1316,14 @@ async function updateSessionAccentScoring(session, { accentOverride = null, scor
   });
   rebuilt.focus.title = (session.report?.focus?.title || session.topic || session.name || "Take").toUpperCase();
   rebuilt.accentAnalysis = nextAccentAnalysis;
+  rebuilt.wordTimestamps = wordTimestamps;
 
   const updatedSession = {
     ...session,
     accentOverride,
     scoringMode,
     targetAccentId,
+    wordTimestamps,
     accentAnalysis: nextAccentAnalysis,
     aiEvaluation: rebuilt.evaluation,
     report: rebuilt,
@@ -1331,10 +1356,14 @@ async function runDeepAccentScanForSession(session, onProgress = null) {
   }
   if (!audioBlob) throw new Error("No playable audio available to run Deep Wasm Accent Scan.");
 
+  const wordTimestamps = session.wordTimestamps || session.report?.wordTimestamps || [];
   const prosody = session.prosody || session.report?.prosody || await analyzeProsodyFromAudio(audioBlob, session.words || session.report?.words || 0);
-  const accentAnalysis = await runDeepWasmAccentScan(audioBlob, session.transcript || "", prosody, onProgress);
+  const accentAnalysis = await runDeepWasmAccentScan(audioBlob, session.transcript || "", prosody, onProgress, wordTimestamps);
   accentAnalysis.scoringMode = session.scoringMode || "native-fair";
   accentAnalysis.targetAccentId = session.targetAccentId || null;
+
+  const activeAccentId = session.accentOverride || accentAnalysis.detectedAccent?.primary || "international";
+  const wasmGrammarLints = await lintSpokenGrammar(session.transcript || "", activeAccentId).catch(() => null);
 
   const updatedReport = buildReport({
     transcript: session.transcript || "",
@@ -1344,6 +1373,7 @@ async function runDeepAccentScanForSession(session, onProgress = null) {
     envelope: session.report?.envelopePoints || null,
     prosody,
     accentAnalysis,
+    wasmGrammarLints,
     topic: session.topic || session.name || "",
     accentOverride: session.accentOverride || null,
     scoringMode: session.scoringMode || "native-fair",
@@ -1351,10 +1381,12 @@ async function runDeepAccentScanForSession(session, onProgress = null) {
   });
   updatedReport.focus.title = (session.report?.focus?.title || session.topic || session.name || "Take").toUpperCase();
   updatedReport.accentAnalysis = accentAnalysis;
+  updatedReport.wordTimestamps = wordTimestamps;
 
   const updatedSession = {
     ...session,
     prosody,
+    wordTimestamps,
     accentAnalysis,
     aiEvaluation: updatedReport.evaluation,
     report: updatedReport,
@@ -1427,16 +1459,23 @@ function Studio({ user, onUserChange }) {
       prosody = prosRes;
     }
 
-    const accentAnalysis = buildTier1AccentProfile(take.transcript || "", prosody);
+    const wordTimestamps = Array.isArray(take.wordTimestamps) ? take.wordTimestamps : [];
+    const accentAnalysis = buildTier1AccentProfile(take.transcript || "", prosody, wordTimestamps);
+    const wasmGrammarLints = await lintSpokenGrammar(
+      take.transcript || "",
+      accentAnalysis.detectedAccent?.primary || "international"
+    ).catch(() => null);
     const report = buildReport({
       ...take,
       envelope,
       prosody,
       accentAnalysis,
+      wasmGrammarLints,
       topic: cleanTopic,
     });
     report.focus.title = cleanTopic.toUpperCase();
     report.accentAnalysis = accentAnalysis;
+    report.wordTimestamps = wordTimestamps;
 
     const isRoomSubmission = user.role === "participant" && Boolean(user.activeRoomCode);
 
@@ -1455,6 +1494,7 @@ function Studio({ user, onUserChange }) {
       statsLocked: Boolean(take.transcript && take.transcript.trim()),
       prosody,
       accentAnalysis,
+      wordTimestamps,
       ...takeMeta,
       report,
     };
@@ -1643,6 +1683,7 @@ function Studio({ user, onUserChange }) {
       <Reveal delay={0.09}>
         <AccentHeatmapPanel
           session={lastSavedSession}
+          onSeekWord={(t) => setSeekTime({ time: t, play: true, nonce: Date.now() })}
           onRunDeepScan={async (target, onProgress) => {
             const updated = await runDeepAccentScanForSession(target, onProgress);
             setLastSavedSession(updated);
@@ -2873,6 +2914,7 @@ function AnalystDashboard({ user }) {
   const [teacherModel, setTeacherModel] = useState(() => getLocalTeacherModel(user.id) || { sampleCount: 0, ready: false, weights: {} });
   const [gradeDrafts, setGradeDrafts] = useState({});
   const [gradeToast, setGradeToast] = useState("");
+  const [seekTimeMap, setSeekTimeMap] = useState({});
 
   const folderInputRef = useRef(null);
   const filesInputRef = useRef(null);
@@ -3005,9 +3047,14 @@ function AnalystDashboard({ user }) {
           extractAmplitudeEnvelope(file, 70).catch(() => null),
           analyzeProsodyFromAudio(file, rawWords).catch(() => null),
         ]);
-        const accentAnalysis = buildTier1AccentProfile(finalTranscript, prosody);
+        const wordTimestamps = Array.isArray(response.wordTimestamps) ? response.wordTimestamps : [];
+        const accentAnalysis = buildTier1AccentProfile(finalTranscript, prosody, wordTimestamps);
+        const wasmGrammarLints = await lintSpokenGrammar(
+          finalTranscript,
+          accentAnalysis.detectedAccent?.primary || "international"
+        ).catch(() => null);
 
-        // Build authentic deterministic report with prosody, accent & full 50-mark + Brown 2001 criteria
+        // Build authentic deterministic report with prosody, accent, Harper Wasm grammar & Brown 2001 criteria
         const report = buildReport({
           transcript: finalTranscript,
           duration: finalDuration,
@@ -3016,11 +3063,13 @@ function AnalystDashboard({ user }) {
           envelope,
           prosody,
           accentAnalysis,
+          wasmGrammarLints,
           topic: parsed.topic,
         });
 
         report.focus.title = parsed.displayName.toUpperCase();
         report.accentAnalysis = accentAnalysis;
+        report.wordTimestamps = wordTimestamps;
 
         const baseSession = {
           id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -3036,6 +3085,7 @@ function AnalystDashboard({ user }) {
           duration: finalDuration,
           prosody,
           accentAnalysis,
+          wordTimestamps,
           statsLocked: true,
           report,
         };
@@ -3168,64 +3218,193 @@ function AnalystDashboard({ user }) {
     }
   };
 
-  // Instant Demo Cohort Generator
-  const loadDemoCohort = () => {
+  // Instant Demo Cohort Generator (3 realistic ASL students x 2 topics showcasing Waves 1-3)
+  const loadDemoCohort = async () => {
     const demoItems = [
       {
-        name: "Product Pitch Take 1",
-        transcript: "Welcome everyone. Today I want to introduce our new product that changes how teams collaborate on voice notes. It saves time and helps communicate clearly.",
-        duration: 26,
-        language: "en",
-        dateOffset: 4 * 86400000,
-      },
-      {
-        name: "Product Pitch Take 2",
-        transcript: "Good morning team. Today we are launching our next generation speech workspace. By transforming raw voice takes into measurable amplitude envelopes and standard evaluations, every speaker can recognize their authentic voice.",
-        duration: 32,
-        language: "en",
-        dateOffset: 1 * 86400000,
-      },
-      {
-        name: "Executive Brief Draft",
-        transcript: "In this quarter we saw great improvements across our primary user retention metrics. But we need to keep pushing forward on the customer onboarding flow.",
-        duration: 22,
-        language: "en",
+        studentName: "Aarav",
+        topic: "Introduction",
+        name: "Introduction — Aarav",
+        transcript: "Good morning everyone. Today I would like to share my introduction and my passion for renewable energy. Um actually it is very very important because clean power helps every village grow. Also I think our school project really proves that small solar panels are very good for local communities.",
+        duration: 28,
+        pauseCount: 2,
+        prosody: {
+          pitchRangeSemitones: 8.6,
+          intonationClass: "expressive",
+          rhythmNpvi: 43,
+          rhythmProfile: "syllable-timed",
+          speechRatio: 0.78,
+          articulationWpm: 148,
+          snrDb: 18.4,
+          audioQuality: "clean",
+          temporalSegments: { opening: 0.082, middle: 0.079, closing: 0.071, energyFadePct: -13 },
+        },
         dateOffset: 3 * 86400000,
       },
       {
-        name: "Executive Brief Final",
-        transcript: "In this quarter our user retention increased significantly across key segments. By refining our onboarding path and providing immediate acoustic feedback, we accelerated team adoption.",
-        duration: 29,
-        language: "en",
+        studentName: "Aarav",
+        topic: "Picture Description",
+        name: "Picture Description — Aarav",
+        transcript: "In this lively market photograph, three vendors are arranging baskets of fresh vegetables near a busy corner. Moreover, the morning sunlight highlights their teamwork, although the traffic behind them looks quite crowded. Overall, the scene captures everyday community warmth and practical collaboration.",
+        duration: 26,
+        pauseCount: 3,
+        prosody: {
+          pitchRangeSemitones: 10.4,
+          intonationClass: "expressive",
+          rhythmNpvi: 46,
+          rhythmProfile: "syllable-timed",
+          speechRatio: 0.76,
+          articulationWpm: 142,
+          snrDb: 19.2,
+          audioQuality: "clean",
+          temporalSegments: { opening: 0.085, middle: 0.084, closing: 0.081, energyFadePct: -5 },
+        },
+        dateOffset: 1 * 86400000,
+      },
+      {
+        studentName: "Meera",
+        topic: "Introduction",
+        name: "Introduction — Meera",
+        transcript: "Hello everyone my name is Meera and I study computer science and I think technology is very good and very nice for students who want to learn faster because every day we build something new and we test it fast and share our results with friends in the lab.",
+        duration: 16,
+        pauseCount: 1,
+        prosody: {
+          pitchRangeSemitones: 6.8,
+          intonationClass: "moderate",
+          rhythmNpvi: 49,
+          rhythmProfile: "mixed-rhythm",
+          speechRatio: 0.87,
+          articulationWpm: 184,
+          snrDb: 14.5,
+          audioQuality: "moderate",
+          temporalSegments: { opening: 0.09, middle: 0.088, closing: 0.056, energyFadePct: -38 },
+        },
+        dateOffset: 3 * 86400000,
+      },
+      {
+        studentName: "Meera",
+        topic: "Picture Description",
+        name: "Picture Description — Meera",
+        transcript: "Looking at this classroom picture, students are working together on a science model while the teacher guides them carefully. Furthermore, two learners are testing circuits near the window, which demonstrates genuine curiosity and focused teamwork throughout the experiment.",
+        duration: 21,
+        pauseCount: 3,
+        prosody: {
+          pitchRangeSemitones: 9.2,
+          intonationClass: "expressive",
+          rhythmNpvi: 54,
+          rhythmProfile: "mixed-rhythm",
+          speechRatio: 0.79,
+          articulationWpm: 151,
+          snrDb: 17.8,
+          audioQuality: "clean",
+          temporalSegments: { opening: 0.088, middle: 0.085, closing: 0.082, energyFadePct: -7 },
+        },
+        dateOffset: 1 * 86400000,
+      },
+      {
+        studentName: "Rohan",
+        topic: "Introduction",
+        name: "Introduction — Rohan",
+        transcript: "Um hello teacher. Actually I am Rohan. Um I like cricket and uh music. He don't always play on Sunday, like it is very nice. Um this is an test of my speaking skill and I want to improve my English stuff.",
+        duration: 30,
+        pauseCount: 5,
+        prosody: {
+          pitchRangeSemitones: 3.1,
+          intonationClass: "monotone",
+          rhythmNpvi: 40,
+          rhythmProfile: "syllable-timed",
+          speechRatio: 0.61,
+          articulationWpm: 94,
+          snrDb: 8.6,
+          audioQuality: "noisy",
+          temporalSegments: { opening: 0.068, middle: 0.06, closing: 0.041, energyFadePct: -40 },
+        },
+        dateOffset: 2 * 86400000,
+      },
+      {
+        studentName: "Rohan",
+        topic: "Picture Description",
+        name: "Picture Description — Rohan",
+        transcript: "In this picture I can see um a quiet library with many books. Actually two friends are reading near the table because they have an exam tomorrow. However, the room looks very peaceful and good for studying together.",
+        duration: 24,
+        pauseCount: 3,
+        prosody: {
+          pitchRangeSemitones: 5.4,
+          intonationClass: "moderate",
+          rhythmNpvi: 44,
+          rhythmProfile: "syllable-timed",
+          speechRatio: 0.69,
+          articulationWpm: 112,
+          snrDb: 15.1,
+          audioQuality: "clean",
+          temporalSegments: { opening: 0.072, middle: 0.07, closing: 0.064, energyFadePct: -11 },
+        },
         dateOffset: 0,
       },
     ];
 
-    demoItems.forEach((item) => {
+    setGradeToast("Generating multi-student ASL demo cohort with Harper Wasm grammar...");
+    for (const item of demoItems) {
+      const words = item.transcript.split(/\s+/).filter(Boolean);
+      const step = item.duration / Math.max(1, words.length);
+      const wordTimestamps = words.map((w, idx) => ({
+        word: w,
+        start: Number((idx * step).toFixed(2)),
+        end: Number(((idx + 0.9) * step).toFixed(2)),
+      }));
+      const accentAnalysis = buildTier1AccentProfile(item.transcript, item.prosody, wordTimestamps);
+      const wasmGrammarLints = await lintSpokenGrammar(
+        item.transcript,
+        accentAnalysis.detectedAccent?.primary || "international"
+      ).catch(() => null);
+
       const rep = buildReport({
         transcript: item.transcript,
         duration: item.duration,
-        language: item.language,
-        pauseCount: 1,
+        language: "en",
+        pauseCount: item.pauseCount,
+        prosody: item.prosody,
+        accentAnalysis,
+        wasmGrammarLints,
+        topic: item.topic,
       });
       rep.focus.title = item.name.toUpperCase();
+      rep.accentAnalysis = accentAnalysis;
+      rep.wordTimestamps = wordTimestamps;
 
-      saveSession({
+      const baseSession = {
         id: `demo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         createdAt: new Date(Date.now() - item.dateOffset).toISOString(),
         userId: user.id,
-        userName: user.name,
-        userRole: user.role,
+        userName: item.studentName,
+        userRole: "analyst",
         audioKey: null,
         name: item.name,
-        topic: item.name,
+        topic: item.topic,
         transcript: item.transcript,
-        language: item.language,
+        language: "en",
         duration: item.duration,
+        prosody: item.prosody,
+        accentAnalysis,
+        wordTimestamps,
+        statsLocked: true,
+        report: rep,
+      };
+      const features = extractSpeechFeatures(baseSession);
+      const aiEvaluation = predictWithTeacherModel({ ...baseSession, features }, rep.evaluation, teacherModel);
+      rep.evaluation = aiEvaluation;
+
+      saveSession({
+        ...baseSession,
+        features,
+        aiEvaluation,
+        aiRemark: generateStudentProgressRemark(item.studentName, [baseSession]),
         report: rep,
       });
-    });
+    }
 
+    setGradeToast("Demo ASL cohort loaded (3 students × 2 topics).");
+    setTimeout(() => setGradeToast(""), 4000);
     refresh();
     window.dispatchEvent(new Event("storage"));
   };
@@ -3735,7 +3914,11 @@ function AnalystDashboard({ user }) {
 
                         {(session.audioKey || session.audioUrl) && (
                           <div className="take-player-wrap">
-                            <SessionAudio audioKey={session.audioKey} audioUrl={session.audioUrl} />
+                            <SessionAudio
+                              audioKey={session.audioKey}
+                              audioUrl={session.audioUrl}
+                              externalSeekTime={seekTimeMap[session.id] ?? null}
+                            />
                           </div>
                         )}
 
@@ -3808,6 +3991,12 @@ function AnalystDashboard({ user }) {
                         <AccentHeatmapPanel
                           session={session}
                           compact
+                          onSeekWord={(t) =>
+                            setSeekTimeMap((prev) => ({
+                              ...prev,
+                              [session.id]: { time: t, play: true, nonce: Date.now() },
+                            }))
+                          }
                           onRunDeepScan={async (target, onProgress) => {
                             await runDeepAccentScanForSession(target, onProgress);
                             await refresh();
@@ -3998,6 +4187,17 @@ function AnalystDashboard({ user }) {
                       </div>
                     );
                   })()}
+
+                  <div className="student-card-actions">
+                    <button
+                      type="button"
+                      className="tool-action-btn"
+                      onClick={() => printStudentASLMarksheet(sg, user.name)}
+                      title="Open clean A4 printable / Save-as-PDF ASL report card"
+                    >
+                      <FiPrinter /> PRINT / PDF MARKSHEET
+                    </button>
+                  </div>
                 </article>
               ))}
             </div>

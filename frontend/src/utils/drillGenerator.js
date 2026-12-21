@@ -87,6 +87,68 @@ const DRILL_CATALOG = {
       "Explain why learning communication skills matters using: FIRST... FOR EXAMPLE... HOWEVER... FINALLY...",
     ],
   },
+  grammar_determiner_article: {
+    title: "Article & Determiner Precision (A / An / The)",
+    durationLabel: "60 SEC DRILL",
+    category: "Grammar",
+    goal: "Attach clear articles before singular nouns ('a project', 'an idea', 'the result').",
+    topicSlug: "Drill: Article & Determiner Control",
+    practiceLines: [
+      "Describe 3 objects on your desk using full noun phrases: 'There is A notebook beside AN open laptop on THE wooden desk.'",
+      "Watch vowel sounds carefully: 'an hour', 'an idea', 'a university', 'a useful tool'.",
+    ],
+  },
+  closing_rush: {
+    title: "Calm Closing Cadence",
+    durationLabel: "60 SEC DRILL",
+    category: "Temporal Drift",
+    goal: "Keep your final 15 seconds slower than your opening so conclusions land with authority.",
+    topicSlug: "Drill: Calm Closing Cadence",
+    practiceLines: [
+      "Speak for 40 seconds on any topic. Before your last sentence, take a 1-second breath and lower your speed by 15%.",
+    ],
+  },
+  opening_hesitation: {
+    title: "Strong Opening Launch",
+    durationLabel: "60 SEC DRILL",
+    category: "Temporal Drift",
+    goal: "Deliver your first 10 words smoothly at 130+ WPM using a ready launch frame.",
+    topicSlug: "Drill: Strong Opening Launch",
+    practiceLines: [
+      "Practice 3 instant openers without pausing: 'Today I want to highlight...', 'One clear detail in this scene is...', 'The main takeaway here is...'",
+    ],
+  },
+  energy_fade: {
+    title: "Breath Support Through the Final Word",
+    durationLabel: "60 SEC DRILL",
+    category: "Temporal Drift",
+    goal: "Keep vocal volume steady on the very last word of every sentence instead of trailing off.",
+    topicSlug: "Drill: Closing Breath Support",
+    practiceLines: [
+      "Read aloud and project clearly on the FINAL word: 'Good delivery stays clear until the very END.'",
+      "Take a quiet inhale before your final 2 sentences so your voice stays resonant.",
+    ],
+  },
+  acoustic_ending_masking: {
+    title: "Audible Past-Tense & Plural Endings",
+    durationLabel: "60 SEC DRILL",
+    category: "Pronunciation–Grammar Coupling",
+    goal: "Release final -ed and -s sounds cleanly so listeners hear your grammar accurately.",
+    topicSlug: "Drill: Audible Grammar Endings",
+    practiceLines: [
+      "Speak clearly: 'Yesterday we WORKED on three PROJECTS, CHECKED the FACTS, and SHARED our RESULTS.'",
+    ],
+  },
+  improvisation_freeze: {
+    title: "Spontaneous 3-Point Bridge",
+    durationLabel: "60 SEC DRILL",
+    category: "Cognitive Load",
+    goal: "Use 'What I see -> Why it matters -> One takeaway' to stay fluent under impromptu prompts.",
+    topicSlug: "Drill: Spontaneous 3-Point Bridge",
+    practiceLines: [
+      "Look at any object in the room and speak 45 seconds nonstop using: 'First, I notice... Second, this matters because... Finally...'",
+    ],
+  },
   accent_v_w_swap: {
     title: "/v/ vs. /w/ Labiodental Minimal Pairs",
     durationLabel: "60 SEC DRILL",

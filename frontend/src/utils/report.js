@@ -202,8 +202,32 @@ export function buildReport({
   accentOverride = null,
   scoringMode = "native-fair",
   targetAccentId = null,
+  wasmGrammarLints = null,
 }) {
   const ling = analyzeLinguistics(transcript, topic);
+
+  // Merge Rust-Wasm Harper grammar lints when available (deduped by category id)
+  if (wasmGrammarLints && !wasmGrammarLints.skipped && wasmGrammarLints.engine === "harper-wasm") {
+    if (Array.isArray(wasmGrammarLints.issues) && wasmGrammarLints.issues.length > 0) {
+      const byId = new Map(ling.grammarIssues.map((g) => [g.id, { ...g }]));
+      wasmGrammarLints.issues.forEach((hIssue) => {
+        if (byId.has(hIssue.id)) {
+          const prev = byId.get(hIssue.id);
+          prev.count = Math.max(prev.count, hIssue.count);
+          prev.examples = [...new Set([...(hIssue.examples || []), ...(prev.examples || [])])].slice(0, 3);
+          prev.source = "harper-wasm";
+        } else {
+          byId.set(hIssue.id, { ...hIssue });
+        }
+      });
+      ling.grammarIssues = Array.from(byId.values());
+    }
+    ling.grammarEngine = "harper-wasm";
+    ling.rawGrammarLints = wasmGrammarLints.rawLints || [];
+  } else {
+    ling.grammarEngine = "js-rules";
+    ling.rawGrammarLints = [];
+  }
   const words = ling.words;
   const fillers = ling.fillers;
   const wpm = duration > 0 ? Math.round(words / (duration / 60)) : 0;
@@ -332,7 +356,7 @@ export function buildReport({
   if (wordsPerPhrase >= 8 && wordsPerPhrase <= 22) grammar += 0.5;
   grammar = clamp(grammar, 3, 10);
 
-  // 4. Pronunciation & Clarity (/10) — uses Wasm Accent/Phoneme intelligibility + accent fairness profile
+  // 4. Pronunciation & Clarity (/10) — uses Wasm Accent/Phoneme intelligibility + accent fairness + SNR Noise Gate
   let pronunciation = 7.4;
   if (accentAnalysis && typeof accentAnalysis.intelligibilityScore === "number") {
     pronunciation = 2 + (accentAnalysis.intelligibilityScore / 100) * 7.8;
@@ -345,6 +369,11 @@ export function buildReport({
     if (words < 10) pronunciation -= 1.8;
   }
   pronunciation += accentAdj.pronunciationBonus;
+  // SNR Noise Gate fairness: don't let noisy classroom ambient sound harshly drop pronunciation below 6
+  const isNoisyRoom = prosodyStats.audioQuality === "noisy";
+  if (isNoisyRoom && pronunciation < 6.5) {
+    pronunciation = Math.min(7.0, pronunciation + 1.0);
+  }
   pronunciation = clamp(pronunciation, 3, 10);
 
   // 5. Comprehension & Coherence (/10)

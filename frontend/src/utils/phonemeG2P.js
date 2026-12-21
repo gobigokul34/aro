@@ -109,7 +109,7 @@ export function classifyPhonemeDivergence(expectedRaw, heardRaw) {
 }
 
 // Tier-1 Instant Accent & Clarity Profile (0 extra model download; runs immediately on every take)
-export function buildTier1AccentProfile(transcript = "", prosody = null) {
+export function buildTier1AccentProfile(transcript = "", prosody = null, wordTimestamps = null) {
   const cleanWords = (transcript || "")
     .trim()
     .split(/\s+/)
@@ -127,9 +127,10 @@ export function buildTier1AccentProfile(transcript = "", prosody = null) {
     }
   };
 
-  const wordHeatmap = cleanWords.slice(0, 140).map((raw) => {
+  const wordHeatmap = cleanWords.slice(0, 140).map((raw, idx) => {
     const clean = raw.toLowerCase().replace(/[^a-z']/g, "");
     const ipa = approximateIPA(clean);
+    const ts = Array.isArray(wordTimestamps) ? wordTimestamps[idx] : null;
     let clarity = 92;
     let status = "clear";
     let marker = null;
@@ -158,6 +159,8 @@ export function buildTier1AccentProfile(transcript = "", prosody = null) {
       clarity,
       status,
       markerId: marker?.id || null,
+      start: typeof ts?.start === "number" ? ts.start : null,
+      end: typeof ts?.end === "number" ? ts.end : null,
     };
   });
 

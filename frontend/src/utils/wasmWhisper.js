@@ -72,6 +72,43 @@ export async function decodeAudioTo16kMono(blobOrFile) {
   }
 }
 
+function normalizeWordTimestamps(chunks = [], transcript = "", totalDuration = 0) {
+  const result = [];
+  if (Array.isArray(chunks) && chunks.length > 0) {
+    for (const chunk of chunks) {
+      const text = (chunk?.text || "").trim();
+      if (!text) continue;
+      const start = typeof chunk?.timestamp?.[0] === "number" ? chunk.timestamp[0] : (result.length ? result[result.length - 1].end : 0);
+      const rawEnd = typeof chunk?.timestamp?.[1] === "number" ? chunk.timestamp[1] : Math.min(totalDuration || start + 0.5, start + 0.6);
+      const end = Math.max(start + 0.05, rawEnd);
+      const wordsInChunk = text.split(/\s+/).filter(Boolean);
+      const span = (end - start) / Math.max(1, wordsInChunk.length);
+      wordsInChunk.forEach((word, idx) => {
+        result.push({
+          word,
+          start: Math.round((start + idx * span) * 100) / 100,
+          end: Math.round((start + (idx + 1) * span) * 100) / 100,
+        });
+      });
+    }
+  }
+
+  // Fallback linear spread if timestamps weren't emitted
+  if (result.length === 0 && transcript) {
+    const wordsList = transcript.trim().split(/\s+/).filter(Boolean);
+    const dur = Math.max(1, totalDuration || wordsList.length * 0.45);
+    const step = dur / Math.max(1, wordsList.length);
+    wordsList.forEach((word, idx) => {
+      result.push({
+        word,
+        start: Math.round(idx * step * 100) / 100,
+        end: Math.round((idx + 1) * step * 100) / 100,
+      });
+    });
+  }
+  return result;
+}
+
 function computePauseMetricsFromChunks(chunks = [], totalDuration = 0) {
   if (!Array.isArray(chunks) || chunks.length === 0) {
     return { pauseCount: 0, totalPauseSec: 0 };
@@ -162,6 +199,7 @@ export function transcribeInBrowser(blobOrFile, { modelPreference = "auto", onPr
     const transcript = workerResult.transcript || "";
     const words = transcript ? transcript.trim().split(/\s+/).filter(Boolean).length : 0;
     const pauseStats = computePauseMetricsFromChunks(workerResult.chunks, duration);
+    const wordTimestamps = normalizeWordTimestamps(workerResult.chunks, transcript, duration);
 
     return {
       success: true,
@@ -170,6 +208,7 @@ export function transcribeInBrowser(blobOrFile, { modelPreference = "auto", onPr
       duration: Math.round(duration * 100) / 100,
       words,
       chunks: workerResult.chunks || [],
+      wordTimestamps,
       pauseCountFromChunks: pauseStats.pauseCount,
       totalPauseSec: pauseStats.totalPauseSec,
       modelUsed: workerResult.modelUsed,

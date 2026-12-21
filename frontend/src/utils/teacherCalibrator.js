@@ -19,6 +19,10 @@ export function extractSpeechFeatures(session) {
   const sentences = transcript.split(/[.!?]+/).filter((s) => s.trim()).length || 1;
   const avgSentenceLen = words / sentences;
 
+  const pitchRange = Number(session.prosody?.pitchRangeSemitones || report.prosody?.pitchRangeSemitones || 4.2);
+  const clarity = Number(session.accentAnalysis?.intelligibilityScore || ((report.evaluation?.pronunciation || 7.5) * 10));
+  const grammarIssuesCount = (report.diagnostics?.grammarIssues || []).reduce((sum, i) => sum + (i.count || 1), 0);
+
   return {
     wpmNorm: clamp(wpm / 180, 0, 1.5),
     durationNorm: clamp(duration / 180, 0, 1.5),
@@ -28,6 +32,9 @@ export function extractSpeechFeatures(session) {
     lexicalDiversity: clamp(lexicalDiversity, 0, 1),
     sentenceLenNorm: clamp(avgSentenceLen / 25, 0, 1.5),
     paceOptimal: 1 - clamp(Math.abs(wpm - 140) / 100, 0, 1),
+    pitchRangeNorm: clamp(pitchRange / 8, 0, 1.5),
+    clarityNorm: clamp(clarity / 100, 0, 1),
+    grammarCleanNorm: clamp(1 - grammarIssuesCount / Math.max(4, sentences * 2), 0, 1),
   };
 }
 
@@ -39,7 +46,10 @@ const FEATURE_LABELS = [
   { idx: 5, key: "pauseRate", label: "Pause Rhythm" },
   { idx: 6, key: "lexicalDiversity", label: "Vocabulary Diversity" },
   { idx: 7, key: "sentenceLenNorm", label: "Clause / Sentence Structure" },
-  { idx: 8, key: "paceOptimal", label: "Optimal Pace Band (130–155 WPM)" },
+  { idx: 8, key: "paceOptimal", label: "Optimal Pace Band" },
+  { idx: 9, key: "pitchRangeNorm", label: "Vocal Pitch Expressiveness" },
+  { idx: 10, key: "clarityNorm", label: "Accent / Pronunciation Clarity" },
+  { idx: 11, key: "grammarCleanNorm", label: "Grammar Cleanliness" },
 ];
 
 export function explainTeacherModelWeights(model) {
@@ -87,7 +97,7 @@ export function explainTeacherModelWeights(model) {
 }
 
 function featureObjToVector(f) {
-  // Include bias term 1 at index 0
+  // Include bias term 1 at index 0 (defaults preserve compatibility with older sessions)
   return [
     1,
     f.wpmNorm || 0,
@@ -98,6 +108,9 @@ function featureObjToVector(f) {
     f.lexicalDiversity || 0,
     f.sentenceLenNorm || 0,
     f.paceOptimal || 0,
+    f.pitchRangeNorm ?? 0.52,
+    f.clarityNorm ?? 0.78,
+    f.grammarCleanNorm ?? 0.8,
   ];
 }
 
@@ -185,19 +198,37 @@ export function trainTeacherModel(sessions = []) {
     weights[pillar] = fitRidgeRegression(X, y, 2.0);
   });
 
-  // Compute training MAE on /50 scale
-  let absErrSum = 0;
+  // Compute Leave-One-Out Cross-Validation (LOOCV) MAE for honest generalization accuracy
+  let loocvErrSum = 0;
+  let trainErrSum = 0;
+  const runLoocv = graded.length >= 5 && graded.length <= 60;
+
   graded.forEach((s, idx) => {
-    const predTotal = PILLARS.reduce((sum, p) => {
+    const trainPred = PILLARS.reduce((sum, p) => {
       const val = clamp(Math.round(dot(weights[p], X[idx])), 1, 10);
       return sum + val;
     }, 0);
-    absErrSum += Math.abs(predTotal - Number(s.teacherGrade.total || 0));
+    trainErrSum += Math.abs(trainPred - Number(s.teacherGrade.total || 0));
+
+    if (runLoocv) {
+      const Xsub = X.filter((_, j) => j !== idx);
+      const looPred = PILLARS.reduce((sum, p) => {
+        const ySub = graded.filter((_, j) => j !== idx).map((g) => Number(g.teacherGrade?.[p] ?? 7));
+        const wSub = fitRidgeRegression(Xsub, ySub, 2.5);
+        return sum + clamp(Math.round(dot(wSub, X[idx])), 1, 10);
+      }, 0);
+      loocvErrSum += Math.abs(looPred - Number(s.teacherGrade.total || 0));
+    }
   });
+
+  const maeTotal = runLoocv
+    ? Math.round((loocvErrSum / graded.length) * 10) / 10
+    : Math.round((trainErrSum / graded.length) * 10) / 10;
 
   return {
     sampleCount: graded.length,
-    maeTotal: Math.round((absErrSum / graded.length) * 10) / 10,
+    maeTotal,
+    maeMethod: runLoocv ? "LOOCV" : "train",
     weights,
     ready: graded.length >= 5,
     updatedAt: new Date().toISOString(),

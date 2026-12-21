@@ -68,9 +68,9 @@ export default function TeacherPatternsPanel({
       {/* Teacher Grading Pattern Transparency Card */}
       <div className="teacher-transparency-card">
         <div className="transparency-head">
-          <span className="eyebrow"><i /> TEACHER GRADING PATTERN TRANSPARENCY (RIDGE ML)</span>
+          <span className="eyebrow"><i /> TEACHER GRADING PATTERN TRANSPARENCY (RIDGE ML{teacherModel?.maeMethod === "LOOCV" ? " · LOOCV VERIFIED" : ""})</span>
           <span className={`ml-status-badge ${modelExplanation.ready ? "is-calibrated" : ""}`}>
-            <FiSliders /> {modelExplanation.ready ? "CALIBRATED" : "COLLECTING GRADES"}
+            <FiSliders /> {modelExplanation.ready ? `CALIBRATED (±${teacherModel?.maeTotal ?? 0} ${teacherModel?.maeMethod || "MAE"})` : "COLLECTING GRADES"}
           </span>
         </div>
         <p className="transparency-summary">{modelExplanation.summary}</p>
@@ -90,6 +90,48 @@ export default function TeacherPatternsPanel({
           </div>
         )}
       </div>
+
+      {/* Pattern 6: Cohort Learner Archetypes (Differentiated Small-Group Coaching) */}
+      {cohortReport.archetypes?.length > 0 && (
+        <div className="archetypes-section">
+          <div className="solo-subhead">
+            <FiUsers /> DIFFERENTIATED COACHING ARCHETYPES (GROUPS A–D)
+          </div>
+          <div className="archetypes-grid">
+            {cohortReport.archetypes.map((group) => (
+              <article key={group.code} className="archetype-card">
+                <div className="archetype-head">
+                  <span className="step-num">{group.code}</span>
+                  <strong>{group.title}</strong>
+                  <small>{group.students.length} student{group.students.length === 1 ? "" : "s"}</small>
+                </div>
+                <p className="archetype-cue">{group.cue}</p>
+                <div className="archetype-students">
+                  {group.students.map((st) => (
+                    <span key={st.name} className="archetype-student-pill">
+                      {st.name} <small>({st.avgScore}/50 · {st.avgWpm}wpm)</small>
+                    </span>
+                  ))}
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Pattern 5: Class Crutch-Word Upgrades */}
+      {cohortReport.crutchWords?.items?.length > 0 && (
+        <div className="crutch-words-card">
+          <div className="solo-subhead">CLASS VOCABULARY UPGRADES (MOST OVERUSED CRUTCH WORDS)</div>
+          <div className="crutch-chips-row">
+            {cohortReport.crutchWords.items.map((item) => (
+              <span key={item.word} className="crutch-chip">
+                <s>{item.word}</s> ({item.count}x) &rarr; <b>{item.upgrades.join(" · ")}</b>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {cohortReport.hotspots.length === 0 ? (
         <div className="analyst-empty-state">

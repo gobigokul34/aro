@@ -162,6 +162,34 @@ export function analyzeProsodyFromBuffer(samples, sampleRate = 16000, durationSe
       ? "high-contrast stress-timed"
       : "stress-timed";
 
+  // SNR / Background Noise Gate (90th pct active voice vs 10th pct ambient floor)
+  const sortedRms = [...rmsValues].sort((a, b) => a - b);
+  const noiseFloor = Math.max(0.0005, percentile(sortedRms, 0.1));
+  const speechPeak = Math.max(noiseFloor * 1.1, percentile(sortedRms, 0.9));
+  const snrDb = Math.round(clamp(20 * Math.log10(speechPeak / noiseFloor), 0, 48) * 10) / 10;
+  const audioQuality = snrDb >= 18 ? "clean" : snrDb >= 10 ? "moderate" : "noisy";
+
+  // Within-Take Temporal 3-Third Energy & Pitch Stats (Opening / Middle / Closing)
+  const thirdLen = Math.max(1, Math.floor(rmsValues.length / 3));
+  const avgSlice = (arr, s, e) => {
+    const part = arr.slice(s, e);
+    return part.length ? part.reduce((a, b) => a + b, 0) / part.length : 0;
+  };
+  const openRms = avgSlice(rmsValues, 0, thirdLen);
+  const midRms = avgSlice(rmsValues, thirdLen, thirdLen * 2);
+  const closeRms = avgSlice(rmsValues, thirdLen * 2, rmsValues.length);
+  const energyFadePct = openRms > 0.005
+    ? Math.round(((closeRms - openRms) / openRms) * 100)
+    : 0;
+
+  const f0Third = Math.max(1, Math.floor(f0Values.length / 3));
+  const temporalSegments = {
+    opening: { rms: Math.round(openRms * 1000) / 1000, pitchHz: Math.round(avgSlice(f0Values, 0, f0Third) || meanPitchHz) },
+    middle: { rms: Math.round(midRms * 1000) / 1000, pitchHz: Math.round(avgSlice(f0Values, f0Third, f0Third * 2) || meanPitchHz) },
+    closing: { rms: Math.round(closeRms * 1000) / 1000, pitchHz: Math.round(avgSlice(f0Values, f0Third * 2, f0Values.length) || meanPitchHz) },
+    energyFadePct,
+  };
+
   return {
     measured: true,
     meanPitchHz,
@@ -174,6 +202,9 @@ export function analyzeProsodyFromBuffer(samples, sampleRate = 16000, durationSe
     rhythmNpvi: clamp(npvi, 18, 85),
     rhythmProfile,
     energyModulation: clamp(energyModulation, 0.1, 1.5),
+    snrDb,
+    audioQuality,
+    temporalSegments,
   };
 }
 
@@ -191,6 +222,13 @@ export function estimateProsodyFallback(durationSec = 0, wordCount = 0, pauseCou
   }
 
   const pitchRangeSemitones = Math.round(clamp(3.2 + energyModulation * 4.5, 2.2, 8.5) * 10) / 10;
+  let energyFadePct = 0;
+  if (Array.isArray(envelopePoints) && envelopePoints.length >= 6) {
+    const t = Math.floor(envelopePoints.length / 3);
+    const oAvg = envelopePoints.slice(0, t).reduce((a, p) => a + (p.rms || 0.2), 0) / t;
+    const cAvg = envelopePoints.slice(-t).reduce((a, p) => a + (p.rms || 0.2), 0) / t;
+    if (oAvg > 0.01) energyFadePct = Math.round(((cAvg - oAvg) / oAvg) * 100);
+  }
   return {
     measured: false,
     meanPitchHz: 155,
@@ -203,6 +241,14 @@ export function estimateProsodyFallback(durationSec = 0, wordCount = 0, pauseCou
     rhythmNpvi: 44,
     rhythmProfile: "stress-timed",
     energyModulation,
+    snrDb: 22,
+    audioQuality: "clean",
+    temporalSegments: {
+      opening: { rms: 0.22, pitchHz: 155 },
+      middle: { rms: 0.22, pitchHz: 155 },
+      closing: { rms: Math.max(0.05, Math.round(0.22 * (1 + energyFadePct / 100) * 1000) / 1000), pitchHz: 155 },
+      energyFadePct,
+    },
   };
 }
 

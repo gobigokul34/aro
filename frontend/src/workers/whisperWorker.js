@@ -70,11 +70,20 @@ self.onmessage = async (event) => {
       progress: 100,
     });
 
-    const output = await transcriber(audioFloat32, {
-      chunk_length_s: 30,
-      stride_length_s: 5,
-      return_timestamps: true,
-    });
+    let output;
+    try {
+      output = await transcriber(audioFloat32, {
+        chunk_length_s: 30,
+        stride_length_s: 5,
+        return_timestamps: "word",
+      });
+    } catch {
+      output = await transcriber(audioFloat32, {
+        chunk_length_s: 30,
+        stride_length_s: 5,
+        return_timestamps: true,
+      });
+    }
 
     return { output, cfg };
   };

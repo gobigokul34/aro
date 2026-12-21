@@ -78,11 +78,11 @@ function alignExpectedAndAcoustic(expectedRawWords, acousticRawWords) {
   return aligned;
 }
 
-export function runDeepWasmAccentScan(blobOrFile, whisperTranscript = "", prosody = null, onProgress = null) {
+export function runDeepWasmAccentScan(blobOrFile, whisperTranscript = "", prosody = null, onProgress = null, wordTimestamps = null) {
   const run = async () => {
     const expectedWords = (whisperTranscript || "").trim().split(/\s+/).filter(Boolean);
     if (!blobOrFile || expectedWords.length === 0) {
-      return buildTier1AccentProfile(whisperTranscript, prosody);
+      return buildTier1AccentProfile(whisperTranscript, prosody, wordTimestamps);
     }
 
     onProgress?.({ stage: "decoding", progress: 10 });
@@ -158,8 +158,9 @@ export function runDeepWasmAccentScan(blobOrFile, whisperTranscript = "", prosod
 
     const accentProfileObj = getAccentProfile(detectedAccent.primary);
 
-    const wordHeatmap = aligned.map((item) => {
+    const wordHeatmap = aligned.map((item, idx) => {
       const marker = classifyPhonemeDivergence(item.expected, item.heard);
+      const ts = Array.isArray(wordTimestamps) ? wordTimestamps[idx] : null;
       let clarity = Math.round(item.similarity * 100);
       let status = "clear";
 
@@ -201,6 +202,8 @@ export function runDeepWasmAccentScan(blobOrFile, whisperTranscript = "", prosod
         clarity,
         status,
         markerId: marker?.id || null,
+        start: typeof ts?.start === "number" ? ts.start : null,
+        end: typeof ts?.end === "number" ? ts.end : null,
       };
     });
 

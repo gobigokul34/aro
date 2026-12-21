@@ -17,6 +17,9 @@ export default function SoloImprovementCoach({
     rolling5,
     abDelta,
     benchmarkDelta,
+    temporalDrift,
+    crutchWords,
+    cognitiveLoad,
     patternLedger,
     nextGoal,
     personalSummary,
@@ -119,6 +122,45 @@ export default function SoloImprovementCoach({
         </div>
       )}
 
+      {/* Temporal 3-Third Drift Strip + Cognitive Load & Crutch Word Upgrades */}
+      {(temporalDrift || crutchWords?.items?.length > 0 || cognitiveLoad) && (
+        <div className="deep-patterns-strip">
+          {temporalDrift && (
+            <div className="temporal-strip-card">
+              <div className="solo-subhead">WITHIN-TAKE TEMPORAL FLOW (OPEN &rarr; MID &rarr; CLOSE)</div>
+              <div className="temporal-thirds-row">
+                <span>OPENING <b>{temporalDrift.openingWpm} WPM</b> <small>({temporalDrift.openingFillers}f)</small></span>
+                <span>MIDDLE <b>{temporalDrift.middleWpm} WPM</b> <small>({temporalDrift.middleFillers}f)</small></span>
+                <span>CLOSING <b>{temporalDrift.closingWpm} WPM</b> <small>({temporalDrift.closingFillers}f)</small></span>
+                <span>ENERGY SHIFT <b>{temporalDrift.energyFadePct >= 0 ? "+" : ""}{temporalDrift.energyFadePct}%</b></span>
+              </div>
+              {temporalDrift.driftFlag && (
+                <small className="temporal-drift-alert">{temporalDrift.driftFlag.label}: {temporalDrift.driftFlag.detail}</small>
+              )}
+            </div>
+          )}
+
+          {crutchWords?.items?.length > 0 && (
+            <div className="crutch-words-card">
+              <div className="solo-subhead">LEXICAL UPGRADES (REPLACE OVERUSED CRUTCH WORDS)</div>
+              <div className="crutch-chips-row">
+                {crutchWords.items.map((item) => (
+                  <span key={item.word} className="crutch-chip">
+                    <s>{item.word}</s> ({item.count}x) &rarr; <b>{item.upgrades.join(" · ")}</b>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {cognitiveLoad && (
+            <div className="cognitive-load-pill">
+              <strong>TOPIC LOAD:</strong> {cognitiveLoad.detail}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Personal Pattern Ledger + 60-Second Targeted Solo Warm-Up Drill */}
       <div className="solo-lower-grid">
         <div className="solo-patterns-card">
@@ -136,7 +178,10 @@ export default function SoloImprovementCoach({
                     <span className={`pattern-status-tag is-${pat.status.toLowerCase()}`}>{pat.status}</span>
                   </div>
                   <p>{pat.detail}</p>
-                  <small>{pat.category} &bull; Seen in {pat.frequency}/{pat.totalTakes} take{pat.totalTakes === 1 ? "" : "s"}</small>
+                  <small>
+                    {pat.category} &bull; Seen in {pat.frequency}/{pat.totalTakes} take{pat.totalTakes === 1 ? "" : "s"}
+                    {pat.halfLifeNote ? ` · ${pat.halfLifeNote}` : ""}
+                  </small>
                 </div>
               ))}
             </div>
