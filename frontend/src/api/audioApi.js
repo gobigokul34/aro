@@ -1,14 +1,11 @@
-import axios from "axios";
 import { transcribeInBrowser } from "../utils/wasmWhisper";
 
-const baseURL = import.meta.env.VITE_API_URL || "";
-
-const API = baseURL ? axios.create({ baseURL }) : null;
+const baseURL = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
 
 export const uploadAudio = async (audio, metadata = {}) => {
   const { onProgress, modelPreference = "auto", ...restMeta } = metadata || {};
 
-  // Primary path: Run Whisper Wasm locally inside browser Web Worker
+  // Primary path: Run Whisper (WebGPU or Wasm) locally inside browser Web Worker
   try {
     const wasmResult = await transcribeInBrowser(audio, {
       modelPreference,
@@ -17,12 +14,12 @@ export const uploadAudio = async (audio, metadata = {}) => {
     return wasmResult;
   } catch (wasmErr) {
     console.warn("Browser Wasm transcription failed:", wasmErr);
-    if (!API) {
+    if (!baseURL) {
       throw wasmErr;
     }
   }
 
-  // Optional fallback if VITE_API_URL backend is explicitly configured
+  // Optional fallback if VITE_API_URL backend is explicitly configured (zero-dep native fetch)
   const formData = new FormData();
   if (audio instanceof File) {
     formData.append("audio", audio);
@@ -36,11 +33,14 @@ export const uploadAudio = async (audio, metadata = {}) => {
     }
   });
 
-  const response = await API.post("/speech/upload", formData, {
-    headers: {
-      "Content-Type": "multipart/form-data",
-    },
+  const res = await fetch(`${baseURL}/speech/upload`, {
+    method: "POST",
+    body: formData,
   });
 
-  return response.data;
+  if (!res.ok) {
+    throw new Error(`Upload fallback failed (${res.status})`);
+  }
+
+  return res.json();
 };

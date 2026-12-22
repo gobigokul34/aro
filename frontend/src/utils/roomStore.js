@@ -452,6 +452,59 @@ export function getUserSessions(userId) {
   return readSessions().filter((session) => session.userId === userId);
 }
 
+export async function getStudentSessionsWithFeedback(user) {
+  if (!user) return [];
+  const allLocal = readSessions();
+  const cleanName = (user.name || "").trim().toLowerCase();
+
+  // Include own sessions + any teacher-graded takes in local store matching this student's name
+  const localMatches = allLocal.filter(
+    (s) =>
+      s.userId === user.id ||
+      (cleanName && (s.userName || "").trim().toLowerCase() === cleanName && Boolean(s.teacherGrade || s.teacherRemark))
+  );
+
+  const byId = new Map();
+  localMatches.forEach((s) => byId.set(s.id, s));
+
+  // If connected to Supabase and the speaker has an active room (or room-tagged takes), pull latest teacher grades
+  const roomCodes = new Set();
+  if (user.activeRoomCode) roomCodes.add(user.activeRoomCode.toUpperCase());
+  localMatches.forEach((s) => {
+    if (s.roomCode) roomCodes.add(String(s.roomCode).toUpperCase());
+  });
+
+  if (isSupabaseConfigured() && roomCodes.size > 0) {
+    const cloudBatches = await Promise.all(
+      Array.from(roomCodes).map((code) => fetchSessionsFromCloud({ roomCode: code }).catch(() => []))
+    );
+    cloudBatches.flat().forEach((cs) => {
+      if (!cs || !cs.id) return;
+      const sameUser =
+        cs.userId === user.id ||
+        (cleanName && (cs.userName || "").trim().toLowerCase() === cleanName);
+      if (!sameUser) return;
+      const existing = byId.get(cs.id);
+      if (!existing) {
+        byId.set(cs.id, cs);
+      } else {
+        byId.set(cs.id, {
+          ...existing,
+          teacherGrade: cs.teacherGrade || existing.teacherGrade || null,
+          teacherRemark: cs.teacherRemark || existing.teacherRemark || "",
+          gradedBy: cs.gradedBy || existing.gradedBy || null,
+          gradedAt: cs.gradedAt || existing.gradedAt || null,
+          aiEvaluation: cs.aiEvaluation || existing.aiEvaluation,
+        });
+      }
+    });
+  }
+
+  return Array.from(byId.values()).sort(
+    (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+  );
+}
+
 export function getRoomSessions(roomCode) {
   return readSessions().filter((session) => session.roomCode === roomCode);
 }

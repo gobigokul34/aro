@@ -19,9 +19,8 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          "vendor-react": ["react", "react-dom", "react-router-dom"],
+          "vendor-react": ["react", "react-dom"],
           "vendor-motion": ["framer-motion", "gsap"],
-          "vendor-charts": ["recharts"],
           "vendor-supabase": ["@supabase/supabase-js"],
         },
       },

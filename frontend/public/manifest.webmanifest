@@ -1,0 +1,17 @@
+{
+  "name": "ORA — Speech Assessment & Patterning",
+  "short_name": "ORA Speech",
+  "description": "Zero-server, offline-capable ASL speech assessment, accent-fair scoring, and longitudinal speech patterning.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f2eddf",
+  "theme_color": "#10151b",
+  "icons": [
+    {
+      "src": "/ora-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

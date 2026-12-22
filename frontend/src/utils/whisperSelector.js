@@ -52,9 +52,9 @@ export async function selectWhisperConfig(preference = "auto") {
     return {
       tier: "tiny",
       ...WHISPER_MODELS.tiny,
-      device: "wasm",
-      dtype: "q8",
-      reason: "Manual Fast mode selected",
+      device: caps.hasWebGPU ? "webgpu" : "wasm",
+      dtype: caps.hasWebGPU ? "fp32" : "q8",
+      reason: caps.hasWebGPU ? "Manual Fast mode (WebGPU)" : "Manual Fast mode (Wasm)",
       caps,
     };
   }

@@ -4616,6 +4616,438 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
   }
 }
 
+/* Wave 4: Lazy Analyst Loader, Offline Storage/Backup Drawer & Teacher -> Student Feedback Loop */
+.storage-trigger-btn {
+  align-items: center;
+  background: #fff;
+  border: 1.5px solid var(--ink);
+  color: var(--ink);
+  display: inline-flex;
+  font-size: 0.96rem;
+  height: 36px;
+  justify-content: center;
+  transition: background 0.2s, transform 0.2s;
+  width: 36px;
+}
+
+.storage-trigger-btn:hover {
+  background: var(--acid);
+  transform: translateY(-1px);
+}
+
+@media (max-width: 900px) {
+  .storage-trigger-btn {
+    display: none;
+  }
+}
+
+.analyst-lazy-loader {
+  margin: 48px auto;
+  max-width: 680px;
+  padding: 28px 24px;
+  border: 2px solid var(--ink);
+  background: var(--acid);
+  font-family: "DM Mono", monospace;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-align: center;
+  box-shadow: 5px 5px 0 var(--ink);
+}
+
+/* Offline Cache & Portable Backup Modal */
+.storage-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(16, 21, 27, 0.72);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.storage-modal-card {
+  width: min(680px, 100%);
+  max-height: 90svh;
+  overflow-y: auto;
+  background: var(--paper);
+  border: 2.5px solid var(--ink);
+  box-shadow: 8px 8px 0 var(--ink);
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.storage-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 2px solid var(--ink);
+  padding-bottom: 12px;
+}
+
+.storage-modal-head h3 {
+  margin: 6px 0 0;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: clamp(1.3rem, 2.5vw, 1.75rem);
+  letter-spacing: -0.05em;
+}
+
+.storage-close-btn {
+  width: 36px;
+  height: 36px;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.15rem;
+  flex-shrink: 0;
+}
+
+.storage-close-btn:hover {
+  background: var(--coral);
+}
+
+.storage-status-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.storage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  font-family: "DM Mono", monospace;
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.storage-pill.is-ok {
+  background: rgba(215, 237, 116, 0.55);
+}
+
+.storage-pill.is-gpu {
+  background: var(--ink);
+  color: var(--acid);
+}
+
+.storage-pill.is-warn {
+  background: #ffd6cc;
+}
+
+.storage-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 10px;
+}
+
+.storage-stat-box {
+  padding: 12px 14px;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.storage-stat-box span {
+  font-family: "DM Mono", monospace;
+  font-size: 0.6rem;
+  opacity: 0.7;
+  letter-spacing: 0.04em;
+}
+
+.storage-stat-box strong {
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.35rem;
+  letter-spacing: -0.04em;
+}
+
+.storage-stat-box small {
+  font-family: "DM Mono", monospace;
+  font-size: 0.6rem;
+  opacity: 0.72;
+}
+
+.storage-meter-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.storage-meter-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-family: "DM Mono", monospace;
+  font-size: 0.66rem;
+}
+
+.storage-meter-label span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.storage-meter-track {
+  height: 10px;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+}
+
+.storage-meter-fill {
+  height: 100%;
+  background: var(--blue);
+}
+
+.storage-section-box {
+  padding: 14px 16px;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.storage-section-box h4 {
+  margin: 0;
+  font-family: "DM Mono", monospace;
+  font-size: 0.74rem;
+  letter-spacing: 0.04em;
+}
+
+.storage-section-box p {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.42;
+  color: rgba(16, 21, 27, 0.78);
+}
+
+.storage-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.storage-toast {
+  padding: 10px 14px;
+  border: 1.5px solid var(--ink);
+  background: var(--acid);
+  font-family: "DM Mono", monospace;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+/* Teacher -> Student Feedback Loop Cards */
+.history-card.has-teacher-feedback {
+  border-color: var(--ink);
+  box-shadow: 3px 3px 0 var(--ink);
+}
+
+.card-teacher-graded-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border: 1.5px solid var(--ink);
+  background: var(--acid);
+  color: var(--ink);
+  font-family: "DM Mono", monospace;
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.filter-pill.is-graded-filter {
+  border-color: var(--ink);
+  background: rgba(215, 237, 116, 0.3);
+}
+
+.card-teacher-remark-preview {
+  margin: 6px 0 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--blue);
+  background: rgba(32, 56, 231, 0.06);
+  font-size: 0.82rem;
+  line-height: 1.38;
+  color: var(--ink);
+}
+
+.card-teacher-remark-preview span {
+  font-family: "DM Mono", monospace;
+  font-size: 0.6rem;
+  font-weight: 700;
+  color: var(--blue);
+  margin-right: 6px;
+}
+
+.teacher-feedback-received-card {
+  padding: 16px 18px;
+  border: 2px solid var(--ink);
+  background: rgba(215, 237, 116, 0.24);
+  box-shadow: 4px 4px 0 var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tfb-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tfb-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--ink);
+  color: var(--acid);
+  font-family: "DM Mono", monospace;
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.tfb-head small {
+  font-family: "DM Mono", monospace;
+  font-size: 0.62rem;
+  opacity: 0.78;
+}
+
+.tfb-compare-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.tfb-score-box {
+  padding: 8px 14px;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tfb-score-box.is-teacher {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.tfb-score-box span {
+  font-family: "DM Mono", monospace;
+  font-size: 0.56rem;
+  opacity: 0.75;
+}
+
+.tfb-score-box strong {
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.35rem;
+  line-height: 1;
+}
+
+.tfb-score-box small {
+  font-size: 0.75rem;
+  opacity: 0.7;
+}
+
+.tfb-delta-pill {
+  padding: 5px 10px;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  font-family: "DM Mono", monospace;
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+
+.tfb-delta-pill.is-up {
+  background: var(--acid);
+}
+
+.tfb-delta-pill.is-down {
+  background: #ffd6cc;
+}
+
+.tfb-pillar-deltas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tfb-pillar-chip {
+  padding: 4px 8px;
+  border: 1px solid var(--ink);
+  background: #fff;
+  font-family: "DM Mono", monospace;
+  font-size: 0.66rem;
+}
+
+.tfb-pillar-chip small.is-up {
+  color: #166534;
+  font-weight: 700;
+}
+
+.tfb-pillar-chip small.is-down {
+  color: #b91c1c;
+  font-weight: 700;
+}
+
+.tfb-remark-box {
+  padding: 10px 12px;
+  border: 1.5px solid var(--ink);
+  background: #fff;
+}
+
+.tfb-remark-box span {
+  display: block;
+  font-family: "DM Mono", monospace;
+  font-size: 0.58rem;
+  font-weight: 700;
+  color: var(--blue);
+  margin-bottom: 4px;
+}
+
+.tfb-remark-box p {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.42;
+}
+
+.tfb-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .storage-modal-card {
+    padding: 16px;
+  }
+
+  .storage-action-row .action-btn,
+  .storage-action-row .tool-action-btn,
+  .tfb-actions .action-btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
 
 
 
