@@ -137,18 +137,22 @@ export function runDeepWasmAccentScan(blobOrFile, whisperTranscript = "", prosod
     let accentedCount = 0;
     let checkCount = 0;
 
-    // First pass: collect raw acoustic L1 markers to infer accent distribution
+    // First pass: collect raw acoustic L1 markers & CTC agreement to infer accent distribution
     const rawMarkers = [];
+    let strongMatches = 0;
     aligned.forEach((item) => {
+      if (item.similarity >= 0.78) strongMatches++;
       const m = classifyPhonemeDivergence(item.expected, item.heard);
       if (m) rawMarkers.push(m);
     });
+    const ctcAgreement = aligned.length > 0 ? strongMatches / aligned.length : null;
 
     const tier1Dist = estimateTier1AccentDistribution({
       transcript: whisperTranscript,
       prosody,
       l1Patterns: rawMarkers,
       acousticTranscript: workerRes.acousticTranscript || "",
+      ctcAgreement,
     });
 
     const detectedAccent =

@@ -98,10 +98,10 @@ export function analyzeProsodyFromBuffer(samples, sampleRate = 16000, durationSe
     : 0;
   const pitchStdHz = Math.round(Math.sqrt(pitchVariance) * 10) / 10;
 
-  // Rhythm nPVI proxy from inter-peak energy intervals (syllable nuclei approximation)
+  // Rhythm nPVI from phrase-internal syllable-nuclei intervals (exclude inter-word pauses > 0.42s)
   const peakIndices = [];
   const avgRms = rmsValues.reduce((a, b) => a + b, 0) / (rmsValues.length || 1);
-  const peakThresh = Math.max(0.02, avgRms * 1.15);
+  const peakThresh = Math.max(0.015, avgRms * 0.9);
   for (let i = 1; i < rmsValues.length - 1; i++) {
     if (
       rmsValues[i] > peakThresh &&
@@ -117,7 +117,7 @@ export function analyzeProsodyFromBuffer(samples, sampleRate = 16000, durationSe
   const intervals = [];
   for (let i = 1; i < peakIndices.length; i++) {
     const dt = (peakIndices[i] - peakIndices[i - 1]) * (hopSize * frameStep) / sampleRate;
-    if (dt >= 0.08 && dt <= 1.2) intervals.push(dt);
+    if (dt >= 0.08 && dt <= 0.42) intervals.push(dt);
   }
 
   let npvi = 42;
@@ -130,6 +130,33 @@ export function analyzeProsodyFromBuffer(samples, sampleRate = 16000, durationSe
     }
     npvi = Math.round((100 * sum) / (intervals.length - 1));
   }
+
+  // Acoustic aspiration & fricative burst ratio (high-ZCR unvoiced frames vs voiced speech)
+  let aspirationFrames = 0;
+  let activeSpeechFrames = 0;
+  for (let idx = 0; idx < rawFrameCount; idx += frameStep) {
+    const start = idx * hopSize;
+    const frame = samples.subarray(start, start + frameSize);
+    let e = 0;
+    let zc = 0;
+    for (let k = 1; k < frame.length; k++) {
+      e += frame[k] * frame[k];
+      if ((frame[k] >= 0 && frame[k - 1] < 0) || (frame[k] < 0 && frame[k - 1] >= 0)) {
+        zc++;
+      }
+    }
+    const fRms = Math.sqrt(e / frame.length);
+    if (fRms >= 0.012) {
+      activeSpeechFrames++;
+      const zcr = zc / frame.length;
+      if (zcr >= 0.16 && fRms < avgRms * 1.4) {
+        aspirationFrames++;
+      }
+    }
+  }
+  const aspirationRatio = activeSpeechFrames > 0
+    ? Math.round((aspirationFrames / activeSpeechFrames) * 1000) / 1000
+    : 0.18;
 
   // Energy modulation (coefficient of variation across active frames)
   const activeRms = rmsValues.filter((r) => r >= 0.012);
@@ -201,6 +228,7 @@ export function analyzeProsodyFromBuffer(samples, sampleRate = 16000, durationSe
     articulationWpm,
     rhythmNpvi: clamp(npvi, 18, 85),
     rhythmProfile,
+    aspirationRatio,
     energyModulation: clamp(energyModulation, 0.1, 1.5),
     snrDb,
     audioQuality,

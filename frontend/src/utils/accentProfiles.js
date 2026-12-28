@@ -6,7 +6,7 @@ export const ACCENT_PROFILES = {
     wpmBand: [120, 170],
     npviBand: [28, 48],
     rhotic: "variable",
-    nonPenalizedMarkers: ["syllable_timed_rhythm", "vowel_length"],
+    nonPenalizedMarkers: ["syllable_timed_rhythm", "vowel_length", "unaspirated_stops"],
     fairnessNote: "Indian English Fairness: syllable-timed cadence and crisp unaspirated stops are treated as valid regional style, not errors.",
     clarityFocus: "Word-stress contrast, /v/-/w/ & /θ/ minimal pairs, and pacing under 175 WPM.",
   },
@@ -126,20 +126,40 @@ export function normalizeAccentDistribution(scoreMap, source = "tier1-acoustic-p
   }));
 
   const sum = rawEntries.reduce((acc, e) => acc + e.raw, 0) || 1;
-  const sorted = rawEntries
-    .map((e) => ({
+  const exact = rawEntries.map((e) => {
+    const exactPct = (e.raw / sum) * 100;
+    const floored = Math.floor(exactPct);
+    return {
       id: e.id,
       label: ACCENT_PROFILES[e.id].label,
       shortLabel: ACCENT_PROFILES[e.id].shortLabel,
-      pct: Math.round((e.raw / sum) * 100),
-    }))
-    .sort((a, b) => b.pct - a.pct);
+      pct: Math.max(1, floored),
+      rem: exactPct - floored,
+    };
+  });
 
-  // Fix rounding drift so top items sum cleanly to 100
-  const pctSum = sorted.reduce((acc, e) => acc + e.pct, 0);
-  if (sorted.length > 0 && pctSum !== 100) {
-    sorted[0].pct = Math.max(1, sorted[0].pct + (100 - pctSum));
+  // Distribute remaining percentage points by largest remainder (Hamilton method) so order never inverts
+  let diff = 100 - exact.reduce((acc, e) => acc + e.pct, 0);
+  const byRem = [...exact].sort((a, b) => b.rem - a.rem);
+  let idx = 0;
+  while (diff > 0 && byRem.length > 0) {
+    byRem[idx % byRem.length].pct += 1;
+    diff -= 1;
+    idx += 1;
   }
+  while (diff < 0 && byRem.length > 0) {
+    const candidate = byRem[byRem.length - 1 - (idx % byRem.length)];
+    if (candidate.pct > 1) {
+      candidate.pct -= 1;
+      diff += 1;
+    }
+    idx += 1;
+    if (idx > 20) break;
+  }
+
+  const sorted = exact
+    .map(({ rem, ...rest }) => rest)
+    .sort((a, b) => b.pct - a.pct);
 
   const top = sorted[0];
   const confidence =
@@ -157,78 +177,115 @@ export function normalizeAccentDistribution(scoreMap, source = "tier1-acoustic-p
   };
 }
 
-// Zero-download Tier-1 acoustic + phonetic + lexical accent prior
+// Zero-download Tier-1 acoustic + phonetic + lexical accent prior (and Tier-2 CTC fusion)
 export function estimateTier1AccentDistribution({
   transcript = "",
   prosody = null,
   l1Patterns = [],
   acousticTranscript = "",
+  ctcAgreement = null,
 } = {}) {
   const lower = (transcript || "").toLowerCase();
   const acousticLower = (acousticTranscript || "").toLowerCase();
 
-  // Balanced international priors (mildly weighted across major global English varieties)
+  // Balanced neutral priors across major global English varieties
   const scores = {
-    indian: 1.35,
-    us: 1.25,
-    uk: 1.15,
-    australian: 0.75,
-    east_asian: 0.8,
-    eastern_european: 0.65,
-    canadian: 0.65,
+    indian: 1.0,
+    us: 1.0,
+    uk: 1.0,
+    australian: 0.72,
+    east_asian: 0.72,
+    eastern_european: 0.62,
+    canadian: 0.62,
   };
 
-  // 1. Prosody & rhythm cues (nPVI, pitch contour, speaking rate)
+  // 1. Prosody, rhythm & aspiration cues (phrase-internal nPVI, ZCR aspiration, contour, WPM)
   if (prosody) {
     const npvi = Number(prosody.rhythmNpvi || 44);
     if (npvi < 39) {
-      // Syllable-timed English cadence strongly aligns with Indian & East/SE Asian English
-      scores.indian += 1.9;
-      scores.east_asian += 1.25;
+      scores.indian += 1.65;
+      scores.east_asian += 1.15;
       scores.eastern_european += 0.55;
-    } else if (npvi >= 45 && npvi <= 60) {
-      scores.us += 0.95;
-      scores.uk += 0.95;
-      scores.australian += 0.7;
-      scores.canadian += 0.65;
-    } else if (npvi > 60) {
-      scores.uk += 0.9;
+    } else if (npvi >= 39 && npvi <= 46) {
+      scores.indian += 0.55;
+      scores.us += 0.45;
+      scores.uk += 0.45;
+    } else if (npvi > 46 && npvi <= 60) {
       scores.us += 0.85;
+      scores.uk += 0.85;
+      scores.australian += 0.65;
+      scores.canadian += 0.6;
+    } else if (npvi > 60) {
+      scores.uk += 0.75;
+      scores.us += 0.7;
+    }
+
+    if (typeof prosody.aspirationRatio === "number") {
+      if (prosody.aspirationRatio < 0.14) {
+        // Low post-stop aspiration burst energy aligns with unaspirated /p,t,k/ (Indian / East Asian)
+        scores.indian += 1.1;
+        scores.east_asian += 0.65;
+      } else if (prosody.aspirationRatio >= 0.22) {
+        scores.us += 0.75;
+        scores.uk += 0.75;
+        scores.canadian += 0.45;
+      }
     }
 
     if (prosody.endingContour === "rising") {
-      scores.australian += 1.1;
-      scores.indian += 0.45;
+      scores.australian += 1.05;
+      scores.indian += 0.35;
     } else if (prosody.endingContour === "falling") {
-      scores.uk += 0.5;
-      scores.us += 0.45;
+      scores.uk += 0.35;
+      scores.us += 0.35;
     }
 
     if (prosody.articulationWpm >= 155) {
-      scores.indian += 0.55;
+      scores.indian += 0.45;
       scores.australian += 0.35;
     }
   }
 
-  // 2. Acoustic phonetic divergence markers (from Wav2Vec2 CTC vs Whisper or Tier-1 spotlight)
-  const markerIds = new Set((l1Patterns || []).map((p) => p.id));
-  if (markerIds.has("v_w_swap")) {
-    scores.indian += 1.85;
-    scores.eastern_european += 0.8;
+  // 2. Acoustic phonetic divergence markers (from Wav2Vec2-base-960h CTC vs Whisper)
+  const markerCounts = new Map();
+  (l1Patterns || []).forEach((p) => {
+    markerCounts.set(p.id, (markerCounts.get(p.id) || 0) + Math.max(1, p.count || 1));
+  });
+
+  if (markerCounts.has("unaspirated_stops")) {
+    const boost = Math.min(2.6, 1.1 + markerCounts.get("unaspirated_stops") * 0.45);
+    scores.indian += boost;
   }
-  if (markerIds.has("th_stopping")) {
-    scores.indian += 1.5;
+  if (markerCounts.has("v_w_swap")) {
+    const boost = Math.min(2.3, 1.15 + markerCounts.get("v_w_swap") * 0.4);
+    scores.indian += boost;
+    scores.eastern_european += 0.75;
+  }
+  if (markerCounts.has("th_stopping")) {
+    const boost = Math.min(2.1, 1.0 + markerCounts.get("th_stopping") * 0.35);
+    scores.indian += boost;
     scores.east_asian += 0.85;
     scores.eastern_european += 0.75;
   }
-  if (markerIds.has("final_cluster_drop")) {
+  if (markerCounts.has("final_cluster_drop")) {
     scores.east_asian += 1.35;
     scores.indian += 0.55;
   }
-  if (markerIds.has("s_sh_merge") || markerIds.has("z_voicing")) {
+  if (markerCounts.has("s_sh_merge") || markerCounts.has("z_voicing")) {
     scores.east_asian += 0.8;
     scores.eastern_european += 0.7;
-    scores.indian += 0.5;
+    scores.indian += 0.45;
+  }
+
+  // Wav2Vec2-base-960h was trained on US English: high agreement favors US/Can; low agreement + L1 markers favors non-US
+  if (typeof ctcAgreement === "number") {
+    if (ctcAgreement >= 0.82) {
+      scores.us += 1.45;
+      scores.canadian += 0.85;
+    } else if (ctcAgreement <= 0.62 && markerCounts.size > 0) {
+      scores.indian += 0.9;
+      scores.east_asian += 0.45;
+    }
   }
 
   // Non-rhotic /r/ acoustic check (when Wav2Vec2-CTC drops post-vocalic r in car/hard/more/water)
@@ -242,27 +299,32 @@ export function estimateTier1AccentDistribution({
       if (rDropped >= 1) {
         scores.uk += 1.45;
         scores.australian += 1.15;
-      } else {
+      } else if (typeof ctcAgreement === "number" && ctcAgreement >= 0.75) {
         scores.us += 0.65;
-        scores.canadian += 0.5;
-        scores.indian += 0.35;
+        scores.canadian += 0.45;
       }
     }
   }
 
-  // 3. Lexical / discourse convention signals (gentle tie-breakers)
-  if (/\b(actually|basically|itself|only|kindly|prepone|out of station|revert back|do the needful|lakhs?|crores?|rupees?|namaste|sir|madam)\b/.test(lower)) {
-    scores.indian += 1.15;
+  // 3. Spoken lexical & syntactic discourse conventions
+  const indianCues = (
+    lower.match(
+      /\b(myself i am|my father name|my mother name|good morning ma'am|good afternoon ma'am|ma'am|sir|madam|standard|homemaker|completed my|passed out|staying in|cousin brother|cousin sister|actually|basically|itself|only|kindly|prepone|out of station|revert back|do the needful|lakhs?|crores?|rupees?|namaste)\b/g
+    ) || []
+  ).length;
+  if (indianCues > 0) {
+    scores.indian += Math.min(3.2, 1.35 + indianCues * 0.75);
   }
-  if (/\b(colour|favour|programme|whilst|brilliant|cheers|mate|quid|university|flat|lorry)\b/.test(lower)) {
-    scores.uk += 1.05;
+
+  if (/\b(colour|favour|programme|whilst|brilliant|cheers|mate|quid|university|flat|lorry|queue|biscuit)\b/.test(lower)) {
+    scores.uk += 1.25;
     scores.australian += 0.55;
   }
-  if (/\b(mate|arvo|heaps|reckon|no worries|melbourne|sydney|aussie)\b/.test(lower)) {
-    scores.australian += 1.35;
+  if (/\b(mate|arvo|heaps|reckon|no worries|melbourne|sydney|aussie|brekkie)\b/.test(lower)) {
+    scores.australian += 1.5;
   }
-  if (/\b(awesome|gonna|wanna|bucks|apartment|truck|sidewalk|vacation|color|favorite)\b/.test(lower)) {
-    scores.us += 0.95;
+  if (/\b(awesome|gonna|wanna|bucks|apartment|truck|sidewalk|vacation|color|favorite|high school|freshman)\b/.test(lower)) {
+    scores.us += 1.15;
     scores.canadian += 0.45;
   }
 

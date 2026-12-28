@@ -56,6 +56,11 @@ export const L1_MARKER_INFO = {
     label: "Vowel Length & Syllable Stress",
     tip: "Hold tense vowels slightly longer (leave vs. live, seat vs. sit) on stressed syllables.",
   },
+  unaspirated_stops: {
+    id: "unaspirated_stops",
+    label: "Unaspirated Stop Articulation (/p, t, k/)",
+    tip: "Crisp unaspirated /p, t, k/ stops (common in Indian English) are clear in context; add a light puff of air only if targeting US/UK style.",
+  },
 };
 
 export function classifyPhonemeDivergence(expectedRaw, heardRaw) {
@@ -64,7 +69,20 @@ export function classifyPhonemeDivergence(expectedRaw, heardRaw) {
   if (!exp) return null;
   if (exp === hrd) return null;
 
-  // 1. v / w / b confusion
+  // 1. Unaspirated stops (p<->b, t<->d, k<->g) detected by US-trained Wav2Vec2
+  if (
+    hrd &&
+    (
+      (exp.includes("p") && hrd.includes("b")) ||
+      (exp.includes("t") && hrd.includes("d") && !exp.includes("th")) ||
+      (exp.includes("k") && hrd.includes("g")) ||
+      (exp.includes("c") && hrd.includes("g"))
+    )
+  ) {
+    return L1_MARKER_INFO.unaspirated_stops;
+  }
+
+  // 2. v / w / b confusion
   if (
     (exp.includes("v") && (hrd.includes("w") || hrd.includes("b") || hrd.includes("f"))) ||
     (exp.includes("w") && hrd.includes("v"))
@@ -177,14 +195,7 @@ export function buildTier1AccentProfile(transcript = "", prosody = null, wordTim
 
   const intelligibilityScore = Math.max(45, Math.min(96, Math.round(baseIntelligibility)));
 
-  // Highlight watch-list sounds present in the transcript if prosody suggests L1 rhythm
-  if (rhythmProfile === "syllable-timed") {
-    const vWords = cleanWords.filter((w) => /v/i.test(w) && w.length >= 4).slice(0, 3);
-    const thWords = cleanWords.filter((w) => /th/i.test(w) && w.length >= 4).slice(0, 3);
-    vWords.forEach((w) => addHit(L1_MARKER_INFO.v_w_swap, w.replace(/[^a-zA-Z]/g, "")));
-    thWords.forEach((w) => addHit(L1_MARKER_INFO.th_stopping, w.replace(/[^a-zA-Z]/g, "")));
-  }
-
+  // Tier-1 cannot observe true phoneme swaps without acoustic CTC alignment, so avoid fabricating L1 errors from spelling
   const l1Patterns = Array.from(markerHits.values());
   const detectedAccent = estimateTier1AccentDistribution({
     transcript,
